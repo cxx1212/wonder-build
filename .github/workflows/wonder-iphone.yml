@@ -68,13 +68,21 @@ jobs:
       - name: Locate RomFS image
         if: always()
         run: |
-          IMG=$(find work/010015100B514000_build -name 'RomFS.img' -path '*extract*' | head -1)
-          if [ -z "$IMG" ]; then
-            echo "No extract RomFS.img found; falling back to the largest .img in the build dir"
+          IMG="work/010015100B514000_build/extract/v327680/RomFS.img"
+          if [ ! -f "$IMG" ]; then
+            echo "Packaged-version image $IMG missing; falling back to the largest .img in the build dir"
             IMG=$(find work/010015100B514000_build -name '*.img' -type f -exec stat -f '%z %N' {} \; | sort -rn | head -1 | cut -d' ' -f2-)
           fi
           echo "RomFS image: $IMG"
-          if [ -n "$IMG" ]; then cp "$IMG" work/RomFS.img; ls -la work/RomFS.img; fi
+          cp "$IMG" work/RomFS.img; ls -la work/RomFS.img
+          WANT=$(unzip -p work/MarioWonder.ipa Payload/DmIOS.app/romfs.id)
+          GOT=$(python3 dm/tools/romfs_image.py --identity work/RomFS.img)
+          echo "want: $WANT"
+          echo "got:  $GOT"
+          WSIZE=$(echo "$WANT" | sed -n 's/.*size=\([0-9]*\).*/\1/p'); WINDEX=$(echo "$WANT" | sed -n 's/.*index=\([0-9a-f]*\).*/\1/p')
+          GSIZE=$(echo "$GOT" | sed -n 's/.*size=\([0-9]*\).*/\1/p'); GINDEX=$(echo "$GOT" | sed -n 's/.*index=\([0-9a-f]*\).*/\1/p')
+          if [ "$WSIZE" != "$GSIZE" ] || [ "$WINDEX" != "$GINDEX" ]; then echo "::error::RomFS identity mismatch (want size=$WSIZE index=$WINDEX, got size=$GSIZE index=$GINDEX)"; exit 1; fi
+          echo "RomFS identity verified against IPA romfs.id"
       - name: Upload RomFS image
         if: always()
         uses: actions/upload-artifact@v4
