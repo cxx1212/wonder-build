@@ -1,1 +1,1 @@
-{"pct": 25, "stage": "仓库已推送", "note": "main 已推送（2b3c9a8，父提交 10a684a），默认分支已改为 main，workflow 文件在位；release 资产仍在上传，传完后触发构建", "updated": "11:16:00"}
+{"pct": 25, "stage": "分块资产上传中", "note": "workflow 已改为 500MB 分块重组并推送（57e922b2）；kit 8 个分块资产上传中，已完成 1/8（chunk-aa，524288000 字节已核对）", "updated": "11:16:47"}
