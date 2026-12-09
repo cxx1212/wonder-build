@@ -1,1 +1,1 @@
-{"pct": 25, "stage": "分块资产上传中", "note": "kit 8 个分块资产已全部上传（8/8，HTTP 201）；等云端构建触发", "updated": "11:40:29"}
+{"pct": 27, "stage": "云端构建中", "note": "workflow 已触发，run 48222621273（queued），head 57e922b2；8 个分块资产全部上传并核对无误；cheats 用 .enabled 方式交付", "updated": "11:41:16"}
