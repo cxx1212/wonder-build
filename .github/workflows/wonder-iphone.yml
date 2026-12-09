@@ -1,7 +1,8 @@
 # Super Mario Bros. Wonder -> iPhone IPA, Mac-only build on a GitHub-hosted runner.
 # Inputs (base NSP + 1.2.1 update NSZ + keys) arrive as an AES-256 encrypted,
-# split tar kit attached to this repo's wonder-stage-1 release; the runner
-# decrypts it with the WONDER_KEY secret and runs the NSP build script.
+# split tar kit attached to this repo's wonder-stage-1 release as 500 MB chunks
+# (kit.tar.part-*.enc.chunk-*); the runner reassembles and decrypts them with
+# the WONDER_KEY secret and runs the NSP build script.
 name: wonder-iphone
 
 on:
@@ -33,17 +34,17 @@ jobs:
       - name: Download staging kit
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release download wonder-stage-1 --pattern '*.enc' --dir kitdl
+        run: gh release download wonder-stage-1 --pattern 'kit.tar.part-*.enc.chunk-*' --dir kitdl
       - name: Decrypt and unpack kit
         env:
           WONDER_KEY: ${{ secrets.WONDER_KEY }}
         run: |
           mkdir -p kitparts
-          for f in kitdl/*.enc; do
-            base=$(basename "$f" .enc)
-            openssl enc -d -aes-256-cbc -pbkdf2 -pass env:WONDER_KEY -in "$f" -out "kitparts/$base"
+          for part in aa ab; do
+            cat kitdl/kit.tar.part-$part.enc.chunk-* > kitparts/kit.tar.part-$part.enc
+            openssl enc -d -aes-256-cbc -pbkdf2 -pass env:WONDER_KEY -in kitparts/kit.tar.part-$part.enc -out kitparts/kit.tar.part-$part
           done
-          cat kitparts/kit.tar.part-* > kit.tar
+          cat kitparts/kit.tar.part-?? > kit.tar
           tar xf kit.tar
           ls -la stage/nsp stage/keys
           df -h
