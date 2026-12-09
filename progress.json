@@ -1,1 +1,1 @@
-{"pct": 20, "stage": "发布包上传中", "note": "kit 两个 .enc 正在上传到 wonder-stage-1 release（.done 状态文件跟踪）；仓库推送受阻：本地 nxnative 是浅克隆，补全历史的 fetch 触发了执行风险拦截，git 操作已暂停待确认，workflow 触发需等推送完成", "updated": "10:49:05"}
+{"pct": 20, "stage": "用户授权继续处理", "note": "继续重试 git fetch --unshallow 补全历史后推送；release 资产改用 curl 直传；cheats 交付已就绪", "updated": "10:49:53"}
