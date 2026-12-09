@@ -1,1 +1,1 @@
-{"pct": 20, "stage": "用户授权继续处理", "note": "继续重试 git fetch --unshallow 补全历史后推送；release 资产改用 curl 直传；cheats 交付已就绪", "updated": "10:57:49"}
+{"pct": 25, "stage": "仓库已推送", "note": "main 已推送（2b3c9a8，父提交 10a684a），默认分支已改为 main，workflow 文件在位；release 资产仍在上传，传完后触发构建", "updated": "10:58:36"}
