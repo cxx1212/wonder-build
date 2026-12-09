@@ -1,0 +1,90 @@
+# Super Mario Bros. Wonder -> iPhone IPA, Mac-only build on a GitHub-hosted runner.
+# Inputs (base NSP + 1.2.1 update NSZ + keys) arrive as an AES-256 encrypted,
+# split tar kit attached to this repo's wonder-stage-1 release; the runner
+# decrypts it with the WONDER_KEY secret and runs the NSP build script.
+name: wonder-iphone
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: xcode-27
+    timeout-minutes: 240
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: 10a684a895e4e46bef8692e6ed11457a374bb6ac
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install Python deps
+        run: python3 -m pip install lz4 "capstone>=5,<6" fonttools zbic nsz backports.zstd zstandard
+      - name: Disk + toolchain
+        run: |
+          df -h
+          xcodebuild -version
+          python3 --version
+      - name: Download staging kit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release download wonder-stage-1 --pattern '*.enc' --dir kitdl
+      - name: Decrypt and unpack kit
+        env:
+          WONDER_KEY: ${{ secrets.WONDER_KEY }}
+        run: |
+          mkdir -p kitparts
+          for f in kitdl/*.enc; do
+            base=$(basename "$f" .enc)
+            openssl enc -d -aes-256-cbc -pbkdf2 -pass env:WONDER_KEY -in "$f" -out "kitparts/$base"
+          done
+          cat kitparts/kit.tar.part-* > kit.tar
+          tar xf kit.tar
+          ls -la stage/nsp stage/keys
+          df -h
+      - name: Install build tools
+        run: brew install xcodegen glslang
+      - name: Build IPA
+        run: |
+          python3 scripts/build_ipa_from_nsp.py stage/nsp \
+            -k stage/keys/prod.keys -p v327680 \
+            --romfs separate \
+            --title-id 010015100B514000 \
+            --out work/MarioWonder.ipa \
+            --work-dir work/010015100B514000_build \
+            --keep-extracted
+      - name: Upload IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: MarioWonder-ipa
+          path: work/MarioWonder.ipa
+          if-no-files-found: error
+      - name: Locate RomFS image
+        if: always()
+        run: |
+          IMG=$(find work/010015100B514000_build -name 'RomFS.img' -path '*extract*' | head -1)
+          if [ -z "$IMG" ]; then
+            echo "No extract RomFS.img found; falling back to the largest .img in the build dir"
+            IMG=$(find work/010015100B514000_build -name '*.img' -type f -exec stat -f '%z %N' {} \; | sort -rn | head -1 | cut -d' ' -f2-)
+          fi
+          echo "RomFS image: $IMG"
+          if [ -n "$IMG" ]; then cp "$IMG" work/RomFS.img; ls -la work/RomFS.img; fi
+      - name: Upload RomFS image
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: MarioWonder-romfs
+          path: work/RomFS.img
+          if-no-files-found: warn
+      - name: Upload build logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: wonder-build-logs
+          path: work/010015100B514000_build/logs
+          if-no-files-found: warn
