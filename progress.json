@@ -1,1 +1,1 @@
-{"pct": 27, "stage": "云端构建中", "note": "workflow 已触发，run 48222621273（queued），head 57e922b2；8 个分块资产全部上传并核对无误；cheats 用 .enabled 方式交付", "updated": "11:41:16"}
+{"pct": 30, "stage": "云端构建中", "note": "云端构建排队中（queued），等 runner 分配", "updated": "11:42:05"}
