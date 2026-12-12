@@ -1,1 +1,1 @@
-{"pct": 35, "stage": "宽屏构建：代码完成，本地验证通过，等待放行推送", "note": "补丁 15 处全部应用成功；推送与云构建需确认后继续", "updated": "03:54:02"}
+{"stage": "宽屏构建：云构建中", "pct": 83, "note": "GitHub macOS runner 构建中（已 33 分钟，上次约 46 分钟）", "updated": "04:44:45", "run_id": "49020645021", "run_url": "https://github.com/cxx1212/wonder-build/actions/runs/49020645021"}
