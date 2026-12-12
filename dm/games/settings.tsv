@@ -36,6 +36,10 @@ DM_SW2	toggle	-	0	platform:mac	控制	Switch 2 手柄	通过蓝牙使用 Joy-Con
 DM_MIC	toggle	-	0	mac-mic	控制	麦克风	让游戏听到你的麦克风。开启后启动时 macOS 会询问权限。	level=basic
 DM_MIC_GAIN	range	1:8:0.5	1	mac-mic	控制	麦克风增益		needs=DM_MIC=1
 DM_SCREEN_ASPECT	choice	auto=匹配屏幕?platform:ios,1.6=MacBook (16:10)?platform:mac,1.43=iPhone Duo 屏幕 (1.43:1),0=16:9 (Switch)	auto|0	fixups:SCREEN_ASPECT	游戏	画面比例	更高的画面比例会渲染更多像素，可能增加 GPU 时间和发热。
+DM_CHEAT_SLOT1	toggle	金币获得后变为99/!金币获得后变为99	1	fixups:WONDER_CHEATS	游戏	金币获得后变为99	金手指
+DM_CHEAT_SLOT2	toggle	超级玛丽人头数99/!超级玛丽人头数99	1	fixups:WONDER_CHEATS	游戏	超级玛丽人头数99	金手指
+DM_CHEAT_SLOT3	toggle	受伤后触发闪闪模式/!受伤后触发闪闪模式	1	fixups:WONDER_CHEATS	游戏	受伤后触发闪闪模式	金手指
+DM_CHEAT_SLOT4	toggle	999紫色复活币/!999紫色复活币	1	fixups:WONDER_CHEATS	游戏	999紫色复活币	金手指
 DM_PRESENT_SNAP	toggle	-	DM_GAME_PRESENT_SNAP	gfxapi:nvn	性能	帧缓冲	最多增加一帧显示延迟。
 DM_PSO_MTL4	toggle	-	DM_GAME_PSO_MTL4|1	gfxapi:nvn	性能	Metal 4 管线	会保留管线库，占用更多内存。
 DM_PSO_PREBUILD	toggle	-	1	gfxapi:nvn	性能	管线预编译	首次启动需等待几分钟，仅一次。	needs=DM_PSO_MTL4=1

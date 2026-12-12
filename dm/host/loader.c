@@ -508,13 +508,40 @@ void dm_fps_state_apply(void) {
     const char *dr = getenv("DM_DYNAMIC_RESOLUTION"); uint32_t dyn = dr && !strcmp(dr, "1");
     if (dr && strcmp(dr, "0") && strcmp(dr, "1")) LOG("[RED] DM_DYNAMIC_RESOLUTION=%s: must be 0 or 1; keeping full resolution", dr);
     memcpy(dm_fps_state + 0x40, &dyn, sizeof dyn);
-    // Screen shape: DM_SCREEN_ASPECT, the screen's width / height between 1.3 and 1.77, makes the builds with screen-shape stubs
-    // (Breath of the Wild 1.9.0's patches.py) render that shape: the output keeps its width (1920) and takes the height that gives the ratio, a multiple of 48 so the
-    // 2/3-size layout space (1280 wide) stays whole: 1.43 → 1920x1344 and 1280x896. State +0x48 u32 output height, +0x4c u32 layout height, +0x50 its float; 0 = 16:9
+    // Screen shape: DM_SCREEN_ASPECT, the screen's width / height between 1.3 and 2.4, makes the builds with screen-shape stubs
+    // render that shape. Below 16:9 (Breath of the Wild 1.9.0's patches.py) the output keeps its width (1920) and takes the height that gives the ratio, a multiple of 48 so the
+    // 2/3-size layout space (1280 wide) stays whole: 1.43 → 1920x1344 and 1280x896. State +0x48 u32 output height, +0x4c u32 layout height, +0x50 its float; 0 = 16:9.
+    // At 16:9 and above (Super Mario Bros. Wonder 1.2.1's patches.py) the output keeps its height (1080) and takes the width that gives the ratio, a multiple of 3 so the
+    // 2/3-size handheld width stays whole: 2.168 → 2340x1080 and 1560x720. State +0xa0 u32 output width, +0xa4 its float, +0xa8 float 1920, +0xac u32 handheld width,
+    // +0xb0 its float; +0xa0 = 0 = the taller shape or 16:9 (the wider shape's stubs gate on it, and the taller shape's on +0x48)
     const char *as = getenv("DM_SCREEN_ASPECT");
     if (as && *as && strcmp(as, "0") && strcmp(as, "auto")) {   // 0: 16:9; auto: the iOS front end resolves it to the screen's shape (a Mac window has none)
         char *end; float a = strtof(as, &end);
-        if (end == as || *end || !(a >= 1.3f && a < 1.77f)) LOG("[RED] DM_SCREEN_ASPECT=%s: a width / height from 1.3 to 1.77; keeping 16:9", as);
+        if (end == as || *end || !(a >= 1.3f && a <= 2.4f)) LOG("[RED] DM_SCREEN_ASPECT=%s: a width / height from 1.3 to 2.4; keeping 16:9", as);
+        else if (a >= 1.77f) {
+            uint32_t ow = (uint32_t)(1080.0f * a / 3.0f + 0.5f) * 3, oh = 1080, lh = 720, hw = ow * 2 / 3; float lf = (float)lh, owf = (float)ow, design = 1920.0f, hwf = (float)hw;
+            memcpy(dm_fps_state + 0x48, &oh, 4); memcpy(dm_fps_state + 0x4c, &lh, 4); memcpy(dm_fps_state + 0x50, &lf, 4);
+            memcpy(dm_fps_state + 0xa0, &ow, 4); memcpy(dm_fps_state + 0xa4, &owf, 4); memcpy(dm_fps_state + 0xa8, &design, 4); memcpy(dm_fps_state + 0xac, &hw, 4); memcpy(dm_fps_state + 0xb0, &hwf, 4);
+            extern void mtl_present_screen(uint32_t w, uint32_t h); mtl_present_screen(ow, oh);   // the picture's shape for a texture that follows it (nvn_mtl.m present_shape)
+            const char *ms = getenv("DM_SCREEN_ASPECT_SITES"); uint32_t mask = ms ? (uint32_t)strtoul(ms, NULL, 0) : 0xffffffffu;   // the stubs of the game's own conversions, one bit each (+0x54)
+            memcpy(dm_fps_state + 0x54, &mask, 4);
+            if (ms) LOG("%s: screen shape: conversion sites %#x (DM_SCREEN_ASPECT_SITES)", g_fps_mod, mask);
+            // The field of view: views of the screen's 16:9 keep their vertical angle and show more at the sides (patches.py's sead::PerspectiveProjection stubs)
+            float r = (float)ow / (float)oh, k = (16.0f / 9.0f) / r, tol = 0.01f;
+            const char *fo = getenv("DM_SCREEN_FOV"); if (fo && !strcmp(fo, "off")) tol = -1.0f;   // trials: no view takes the screen's ratio
+            memcpy(dm_fps_state + 0x58, &r, 4); memcpy(dm_fps_state + 0x5c, &k, 4); memcpy(dm_fps_state + 0x60, &tol, 4);
+            float wide = 16.0f / 9.0f, wtol = 0.01f, far = 10000.0f;   // the 16:9 the aspect stubs match (+0x74 / +0x78 / +0x7c)
+            memcpy(dm_fps_state + 0x74, &wide, 4); memcpy(dm_fps_state + 0x78, &wtol, 4); memcpy(dm_fps_state + 0x7c, &far, 4);
+            // The HUD at the wider edges (patches.py wide_anchor.c, +0x80..+0x98): the shift (half the width over 1920), the stretch of full-screen panes, the edge rule's
+            // distance, an unused listed distance, a full-screen pane's width and height in the 1920x1080 space, and the widest one still stretched.
+            // DM_SCREEN_HUD=<edge>,<listed>,<full-screen width>,<full-screen height>[,<widest>] overrides them for trials
+            float anc[7] = {((float)ow - 1920.0f) / 2, (float)ow / 1920.0f, 700.0f, 700.0f, 1900.0f, 1060.0f, 2600.0f};
+            const char *hv = getenv("DM_SCREEN_HUD");
+            if (hv && sscanf(hv, "%f,%f,%f,%f,%f", &anc[2], &anc[3], &anc[4], &anc[5], &anc[6]) < 4) LOG("[RED] DM_SCREEN_HUD=%s: <edge>,<listed>,<full width>,<full height>[,<widest>]; keeping the rest", hv);
+            memcpy(dm_fps_state + 0x80, anc, sizeof anc);
+            LOG("%s: screen shape: HUD moves out by %.0f (edge %.0f), panes %.0fx%.0f or larger stretched %.3f", g_fps_mod, anc[0], anc[2], anc[4], anc[5], anc[1]);
+            LOG("%s: screen shape %.3f: output %ux%u, handheld %ux%u (DM_SCREEN_ASPECT; only builds with screen-shape stubs follow it)", g_fps_mod, a, ow, oh, hw, lh);
+        }
         else {
             uint32_t oh = (uint32_t)(1920.0f / a / 48.0f + 0.5f) * 48, lh = oh * 2 / 3; float lf = (float)lh;
             memcpy(dm_fps_state + 0x48, &oh, 4); memcpy(dm_fps_state + 0x4c, &lh, 4); memcpy(dm_fps_state + 0x50, &lf, 4);

@@ -50,6 +50,7 @@
 //   DM_CHEATS=<folder>      cheats folder (default <DM_ROOT>/cheats; the flat layout with the Atmosphère tree under it)
 //   DM_CHEATS_ANY_BUILD=1   with no file of this build, load the folder's single .txt of another build, with a warning
 //   DM_CHEATS_ON=<n>,…      cheats turned on by name at launch (the menu's own toggle states stay what they were)
+//   DM_CHEAT_SLOT1..8=<n>   the launcher's per-cheat switches (settings.tsv): a cheat's name turns it on, "!<n>" turns it off, over the saved states
 //   DM_CHEATS_DEBUG=1       log every applied write (cheat name, where, value)
 #include "dm.h"
 #include "code_write.h"
@@ -1188,6 +1189,21 @@ static void states_load(void) {
     for (int k = 0; k < g_non; k++)
         for (int i = 0; i < g_ncheat; i++)
             if (!g_cheat[i].master && !g_cheat[i].label && !strcasecmp(g_cheat[i].name, g_on[k])) g_cheat[i].on = 1;
+    // The launcher's per-cheat switches (DM_CHEAT_SLOT1..8, settings.tsv): each holds a cheat's name (on) or "!" and its name (off), and
+    // settles that cheat's state over the saved one and DM_CHEATS_ON; a slot that is not set leaves its cheat as restored. A game with
+    // no such rows sets none, so nothing changes for it
+    int slots = 0;
+    for (int s = 1; s <= 8; s++) {
+        char var[24]; snprintf(var, sizeof var, "DM_CHEAT_SLOT%d", s);
+        const char *v = getenv(var); if (!v || !*v) continue;
+        int on = v[0] != '!'; const char *name = on ? v : v + 1; if (!*name) continue;
+        for (int i = 0; i < g_ncheat; i++)
+            if (!g_cheat[i].master && !g_cheat[i].label && !strcasecmp(g_cheat[i].name, name)) { g_cheat[i].on = on; slots++; }
+    }
+    if (slots) {
+        int on = 0; for (int i = 0; i < g_ncheat; i++) if (g_cheat[i].on && !g_cheat[i].master && !g_cheat[i].label) on++;
+        LOG("cheats: launcher switches (DM_CHEAT_SLOT1..8) settled %d cheats: %d on", slots, on);
+    }
 }
 
 // ---------- typed values the panel may set ("ask") ----------

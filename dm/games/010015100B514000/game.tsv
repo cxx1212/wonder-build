@@ -37,6 +37,14 @@ mem_alias	0xB8000000
 mem_stack	0x10000000
 app_pool	0xCD500000
 
+# ---- Frame step and screen shape (patches.py, 1.2.1) ----
+# the host steps the game by whole vsyncs at this target (DM_FPS_TARGET overrides; 0 = the game's own interval logic)
+fps_target	60
+# stubs follow a screen wider than 16:9 (DM_SCREEN_ASPECT: the output keeps 1080 and widens, 2340x1080 on an iPhone in landscape)
+screen_aspect	on
+# the 3D view size at render scale 1.0 in the wider shape, docked / handheld (the render-scale setting's pixel label)
+render_base	2340x1080 1560x720
+
 # ---- Shader split (shader_split.py) ----
 # source groups: a path containing the first part goes to the second group (first match wins; shaders embedded in main always go to main, no match goes to other)
 shader_groups	/Shader/SecredUber=SecredUber .sharcb=agl /Effect/=effect /Layout/=layout /Shader/=SecredUber
