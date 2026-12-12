@@ -1569,15 +1569,17 @@ if FS_STATE_OFF:   # the build's stubs (FRAME_STEP of its patches.py), or those 
 # the main for one with a frame step). A stub's code must hold nothing the rewriter would rewrite (x18, svc, tpidr, exclusive pairs), since it is not scanned.
 # Ori and the Will of the Wisps 1.2.1 serializes the users of Unity's shared constant-buffer table this way (its patches.py)
 STUBS = PATCHES['STUBS']
+WIDEN_SLOTS = 0
 if BUILD_ID in STUBS or STUB_MATCH:
     use_area(0)
     st = types.SimpleNamespace(here=here, emit=emit, site=lambda off, orig: stub_site(off, orig, 'stub'),
                               put=lambda off, words, why: stub_put(off, words, why + (' [function match]' if STUB_MATCH else ''), 'stub'),
                               address=lambda off, lo_off=None: stub_address(off, 'stub', lo_off),
                               base=STUB_MATCH[1] if STUB_MATCH else 0, others=STUB_MATCH[2] if STUB_MATCH else {},
-                              found=STUB_MATCH[3] if STUB_MATCH else None, fps_ready=False)
+                              found=STUB_MATCH[3] if STUB_MATCH else None, fps_ready=False, widen_slots=0)
     (STUB_MATCH[0]['stub'] if STUB_MATCH else STUBS[BUILD_ID])(st)
     if st.fps_ready: NATIVE_FPS_BLOCKED = False
+    WIDEN_SLOTS = st.widen_slots   # a slot block in the stub area the host writes the wider screen's replacement values into (Super Mario Bros. Wonder's sdk display sizes)
 if NATIVE_FPS_BLOCKED: print(f'[RED] {NAME}: native frame target disabled: a required timing correction did not match')
 
 # ---- Spin waits (every module) ----
@@ -1962,6 +1964,7 @@ with open(P('fixups.tsv'), 'w') as f:
     if TWO: f.write(f'# BACK_OFF\t{BACK_OFF:#x}\n# BACK_LEN\t{BACK_LEN:#x}\n')   # the back patch area (TWO): its offset in the image, and its length, the last bytes of the file
     for k in KEY_INDEX: f.write(f'# KEY_{k}_IDX\t{KEY_INDEX[k]}\n')
     if FS_STATE_OFF: f.write(f'# FPS_STATE_OFF\t{FS_STATE_OFF:#x}\n')   # frame step state page (FRAME_STEP): the loader writes the target fps there
+    if WIDEN_SLOTS: f.write(f'# WIDEN_SLOTS\t{WIDEN_SLOTS:#x}\n')   # stub-area slot block for the wider screen's replacement values (a STUBS module without a state page): the loader writes them there
     if UE_CALLS: f.write(f'# UE_MALLOC_VT\t{UE_VT:#x}\n# UE_MALLOC_SLOT\t{UE_SLOT:#x}\n')   # Unreal's FMallocBinned3 (ue_malloc.py): its vtable and the slot of its name getter, which names the slot layout
     if FPS_TARGET_PTR is not None: f.write(f'# FPS_TARGET_PTR\t{FPS_TARGET_PTR:#x}\n# FPS_TARGET_FIELD\t{FPS_TARGET_FIELD:#x}\n')   # a target frame rate the game steps by (fps_target.py)
     if FPS_TARGET_F32: f.write('# FPS_TARGET_F32\t0x1\n')

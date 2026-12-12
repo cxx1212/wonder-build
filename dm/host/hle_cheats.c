@@ -102,6 +102,7 @@ typedef struct {
     uint8_t pass_fail;         // an access failed in the pass running now (the note stays while the latest pass had one)
     uint8_t noted;             // why holds the failed-access note (cleared, with why, by the first pass without a failure)
     uint64_t note_ns;          // when the note was last rewritten (cheat_fail rewrites it sparingly: the panel reads why unlocked)
+    uint8_t stub;              // a launcher switch (DM_CHEAT_SLOT1..8) of a build with build-time cheat stubs (the WONDER_CHEATS fixup): the stub runs the cheat, the VM leaves it alone
     uint8_t label;             // no code words (and no meta action): a credits line or a section marker, never a cheat
     uint8_t sec_mark;          // 1 = [--SectionStart:…--], 2 = [--SectionEnd:…--]
     uint8_t once;              // meta "set": runs one pass, then turns itself off
@@ -540,6 +541,15 @@ static int main_write_check(cheat_t *c, uint64_t addr, uint64_t len) {
         return -1;
     }
     if (off < main_rx_end()) {   // the text, to its last page as the loader sealed it
+        if (c->stub) {   // a build-time stub runs this cheat (its site is a branch to the stub): the VM writes nothing
+            if (g_dry) { dry_line("implemented by a build-time stub: the launcher switch drives it, the VM writes nothing"); return -1; }
+            if (!c->dead) {
+                c->dead = 1; c->noted = 0;
+                snprintf(c->why, sizeof c->why, " (stub: a build-time stub runs it; the launcher switch drives it)");
+                LOG("cheat \"%s\": implemented by a build-time stub, the VM leaves it to the stub", c->name);
+            }
+            return -1;
+        }
         if (!g_alias) {
             cheat_kill(c, "%s", TARGET_OS_IPHONE ? "code writes are not possible on the iPhone (the app's signed code pages)" : "code write without the writable alias of main");
             return -1;
@@ -1198,7 +1208,7 @@ static void states_load(void) {
         const char *v = getenv(var); if (!v || !*v) continue;
         int on = v[0] != '!'; const char *name = on ? v : v + 1; if (!*name) continue;
         for (int i = 0; i < g_ncheat; i++)
-            if (!g_cheat[i].master && !g_cheat[i].label && !strcasecmp(g_cheat[i].name, name)) { g_cheat[i].on = on; slots++; }
+            if (!g_cheat[i].master && !g_cheat[i].label && !strcasecmp(g_cheat[i].name, name)) { g_cheat[i].on = on; if (g_main_mod->cheat_stubs) g_cheat[i].stub = 1; slots++; }
     }
     if (slots) {
         int on = 0; for (int i = 0; i < g_ncheat; i++) if (g_cheat[i].on && !g_cheat[i].master && !g_cheat[i].label) on++;

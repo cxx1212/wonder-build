@@ -17,7 +17,11 @@
 #             level=basic  a setting a front end shows first;  needs=<VAR>=<value>  a sub-setting, drawn only while the row that sets <VAR> has that value
 DM_FPS_TARGET	choice	30=30 帧,40=40 帧?fixups:FRAME_STEP_120,60=60 帧,120=120 帧?DM_GAME_FPS_MAX==120	DM_GAME_FPS_TARGET	DM_GAME_FPS_TARGET!=0	游戏	帧率		level=basic
 DM_DYNAMIC_RESOLUTION	toggle	-	0	fixups:DYNAMIC_RESOLUTION	游戏	动态分辨率	让游戏在负载高时自动降低分辨率。关闭则为所选主机模式保持全分辨率。
-DM_RENDER_SCALE	range	0.5:1.0:0.05	1.0	fixups:RENDER_SCALE	游戏	渲染比例		level=basic
+DM_RENDER_SCALE	range	0.5:2.0:0.05	1.0	fixups:RENDER_SCALE	游戏	渲染比例	高于 100% 为超采样，画面更细腻但更耗 GPU 并增加发热。	level=basic
+DM_SMAA	choice	off=关闭,medium=中,high=高	off	gfxapi:nvn	游戏	抗锯齿（SMAA）	会占用更多 GPU 时间，并可能增加发热。
+DM_WIDE_RT	toggle	-	1	fixups:SCREEN_ASPECT	游戏	宽屏渲染目标	把内部渲染目标同步加宽到宽屏尺寸，避免边缘裁剪；关闭后仅靠游戏自身的宽屏尺寸。
+DM_FPS_THERMAL_CAP	toggle	-	1	platform:ios	性能	发热限帧	设备发热或低电量模式时自动把帧率上限降到 30 帧，恢复后自动解除。
+DM_WIDE_FALLBACK	toggle	-	1	platform:ios	性能	宽屏故障回退	宽屏下画面冻结或崩溃时自动退回 16:9 并给出提示，可在启动页重新开启宽屏。
 DM_OPMODE	choice	1=底座模式,0=掌机模式	DM_GAME_OPMODE	always	游戏	主机模式		level=basic
 DM_PRESENT_UPSCALE	choice	off=标准,metalfx=MetalFX	off	always	游戏	超分辨率	会占用更多 GPU 时间，并可能增加发热。
 DM_UPSCALER	choice	game=游戏自带,metalfx=MetalFX	game	DM_GAME_UPSCALER_N!=0	游戏	游戏内超分

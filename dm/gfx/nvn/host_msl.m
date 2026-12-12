@@ -40,3 +40,25 @@ id<MTLLibrary> host_msl_lib(id<MTLDevice> dev, id<MTL4Compiler> comp, const char
     os_unfair_lock_unlock(&lk);
     return lib;
 }
+
+id<MTLLibrary> host_msl_lib_source(id<MTLDevice> dev, id<MTL4Compiler> comp, const char *name, const char *src, NSError **e) {
+    static os_unfair_lock lk = OS_UNFAIR_LOCK_INIT; static NSMutableDictionary<NSString *, id<MTLLibrary>> *libs;
+    if (!dev || !name || !src) return nil;
+    NSString *key = [NSString stringWithFormat:@"%p/%s", (__bridge void *)dev, name];
+    os_unfair_lock_lock(&lk);
+    if (!libs) libs = [NSMutableDictionary dictionary];
+    id<MTLLibrary> lib = libs[key];
+    os_unfair_lock_unlock(&lk);
+    if (lib) return lib;
+    uint64_t t0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    NSError *le = nil;
+    if (comp) { MTL4LibraryDescriptor *ld = [MTL4LibraryDescriptor new]; ld.source = @(src); lib = [comp newLibraryWithDescriptor:ld error:&le]; }
+    else lib = [dev newLibraryWithSource:@(src) options:nil error:&le];
+    if (!lib) { if (e) *e = le; return nil; }
+    lib.label = @(name);
+    HLOG("host shader library %s compiled from its embedded source in %.1f ms", name, (clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - t0) / 1e6);
+    os_unfair_lock_lock(&lk);
+    id<MTLLibrary> had = libs[key]; if (had) lib = had; else libs[key] = lib;   // another thread made it meanwhile: one library per name
+    os_unfair_lock_unlock(&lk);
+    return lib;
+}

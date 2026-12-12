@@ -41,6 +41,7 @@
 #include <mach/thread_policy.h>
 #include <assert.h>
 #include <stdatomic.h>
+#include <time.h>
 #include <mach-o/getsect.h>
 #include <mach-o/ldsyms.h>
 
@@ -1007,6 +1008,10 @@ NVN_NOPROTO(nvnSyncInitializeFromFencedGLSync, NVNboolean, NVNsync *s, NVNdevice
 typedef struct acq_wait acq_wait_t;
 static int acq_wait_run(acq_wait_t *aw, uint64_t timeout_ns, int *waited, uint64_t *gpu_fence_out);
 static void acq_wait_unref(acq_wait_t *aw);
+// The widescreen freeze watchdog (wide_wd_* below, by the frame step's settle state): long GPU waits run in slices while it is active, so a freeze is seen while the guest
+// is still blocked in one; wide_wd_slice returns the wait's own remainder when the watchdog is off, and the waits then behave exactly as before
+static void wide_wd_tick(int from_wait);
+static uint64_t wide_wd_slice(uint64_t rem_ns);
 // A long wait that expires is what a game's GPU watchdog acts on (PRAGMATA aborts when its 15 s wait for the previous frame's sync does): said with the sync's state
 static NVNsyncWaitResult sync_expired(const sync_t *o, uint64_t timeout, uint64_t waited) {
     static _Atomic int n;
@@ -1039,14 +1044,17 @@ NVN(nvnSyncWait, NVNsyncWaitResult, const NVNsync *s, uint64_t timeout) {
         if (!timeout) return NVN_SYNC_WAIT_RESULT_TIMEOUT_EXPIRED;
         uint64_t el = now_ns() - t0, rem = timeout == UINT64_MAX ? UINT64_MAX : el >= timeout ? 0 : timeout - el;
         uint64_t w0 = now_ns();
-        ok = mtl_wait_acq(gf, rem);
+        ok = 0;   // sliced while the widescreen watchdog is active (wide_wd_slice): the same deadline, checked between slices
+        while (!ok) { uint64_t sl = wide_wd_slice(rem); ok = mtl_wait_acq(gf, sl); if (ok || sl == rem) break; wide_wd_tick(1); el = now_ns() - t0; rem = timeout == UINT64_MAX ? UINT64_MAX : el >= timeout ? 0 : timeout - el; if (!rem) break; }
         atomic_fetch_add(&g_sync_ns, now_ns() - w0);
         return ok ? NVN_SYNC_WAIT_RESULT_CONDITION_SATISFIED : sync_expired(o, timeout, now_ns() - t0);
     }
-    if(o->fenced==3) { if(nvn_sync_wait(o,0)) return NVN_SYNC_WAIT_RESULT_ALREADY_SIGNALED; uint64_t t0=now_ns(); int ok=nvn_sync_wait(o,timeout); atomic_fetch_add(&g_sync_ns,now_ns()-t0); return ok?NVN_SYNC_WAIT_RESULT_CONDITION_SATISFIED:sync_expired(o,timeout,now_ns()-t0); }
+    if(o->fenced==3) { if(nvn_sync_wait(o,0)) return NVN_SYNC_WAIT_RESULT_ALREADY_SIGNALED; uint64_t t0=now_ns(); int ok=0; uint64_t rem=timeout; while(!ok){ uint64_t sl=wide_wd_slice(rem); ok=nvn_sync_wait(o,sl); if(ok||sl==rem) break; wide_wd_tick(1); uint64_t el=now_ns()-t0; rem=timeout==UINT64_MAX?UINT64_MAX:el>=timeout?0:timeout-el; if(!rem) break; } atomic_fetch_add(&g_sync_ns,now_ns()-t0); return ok?NVN_SYNC_WAIT_RESULT_CONDITION_SATISFIED:sync_expired(o,timeout,now_ns()-t0); }
     int (*w)(uint64_t, uint64_t) = o->fenced == 2 ? mtl_wait_acq : mtl_wait;
     if (w(o->fence, 0)) return NVN_SYNC_WAIT_RESULT_ALREADY_SIGNALED;
-    uint64_t t0 = now_ns(); int ok = w(o->fence, timeout); atomic_fetch_add(&g_sync_ns, now_ns() - t0);   // the frame's blocked SyncWait time (@sync_ms)
+    uint64_t t0 = now_ns(); int ok = 0; uint64_t rem = timeout;
+    while (!ok) { uint64_t sl = wide_wd_slice(rem); ok = w(o->fence, sl); if (ok || sl == rem) break; wide_wd_tick(1); uint64_t el = now_ns() - t0; rem = timeout == UINT64_MAX ? UINT64_MAX : el >= timeout ? 0 : timeout - el; if (!rem) break; }
+    atomic_fetch_add(&g_sync_ns, now_ns() - t0);   // the frame's blocked SyncWait time (@sync_ms)
     return ok ? NVN_SYNC_WAIT_RESULT_CONDITION_SATISFIED : sync_expired(o, timeout, now_ns() - t0);
 }
 NVN(nvnEventBuilderSetDefaults, void, NVNeventBuilder *b) { memset(b, 0, sizeof(ev_builder_t)); }
@@ -2231,9 +2239,89 @@ static uint64_t g_fs_start, g_fs_wait;   // frame step (fstep_tick): when the fi
 // or front-end window size/visibility/screen/fullscreen changes (dm_fstep_settle). Snapshotted at g_fs_start alongside the frame's start time so a pause between AcquireTexture
 // and Present lands on the frame whose [prev, st] span actually covers it instead of being consumed on the prior on-time frame
 uint64_t dm_focus_in_since(void);
+int dm_focus_now(void);   // hle_oe.c (weak 1 in nvn_mtl.m for graphics unit tests): 1 while the app is active
 static _Atomic uint64_t g_fs_settle_seq;
 static uint64_t g_fs_focus_at, g_fs_settle_at;
 void dm_fstep_settle(void) { atomic_fetch_add(&g_fs_settle_seq, 1); }
+// Widescreen freeze watchdog: with a screen shape wider or taller than 16:9 in force (DM_SCREEN_ASPECT, loader.c dm_fps_state_apply), a run whose presents stop for
+// WIDE_WD_STALL_NS while the guest is demonstrably trying to frame (blocked in a host GPU wait, or acquiring without presenting) turns widescreen off in place: the state
+// page's wide slots are cleared so the game's screen-shape stubs fall back to 16:9, the picture shape returns to 1920x1080, and Documents/wide_fallback.txt marks the
+// next starts to keep widescreen off until the player re-enables it in the launcher (front_ios.m, Launcher.swift). No thread of its own: the present and acquire entries
+// and the sliced long GPU waits (wide_wd_slice) check timestamps, at most every WIDE_WD_SLICE_NS inside a wait. Host-known pauses restart the clock, as the frame
+// step's settle does: time with the app inactive, since the last activation, or since a settle (window change, graphics resumed) never counts. A long load the guest
+// spends in its own code neither waits in the host nor acquires, so it does not fire this: the rescue needs the guest waiting on the GPU or acquiring frames it never
+// presents. DM_WIDE_FALLBACK=0 turns the watchdog (and the front end's crash fallback) off
+#define WIDE_WD_STALL_NS 8000000000ull   // 8 s without a present
+#define WIDE_WD_SLICE_NS 250000000ull    // a long GPU wait's slice while the watchdog is active
+#define WIDE_WD_ARM_PRESENTS 10          // presents before the watchdog arms: presenting has demonstrably started
+__attribute__((weak)) extern uint8_t *dm_fps_state;   // loader.c (defined with the frame step below); graphics unit tests have no loader
+int dm_thermal_now(void);   // defined with the power cap below (weak -1 on the Mac; front_ios.m on iOS)
+static _Atomic int g_wd_state;   // 0 = not read yet, 1 = active, -1 = off (no wide shape, no state page, or DM_WIDE_FALLBACK=0)
+static _Atomic int g_wd_rescued, g_wd_wait_seen;
+static _Atomic uint64_t g_wd_presents, g_wd_acq_since, g_wd_last_present, g_wd_settle_seen, g_wd_settle_at, g_wd_pause_at;
+static int wide_wd_active(void) {
+    int st = atomic_load(&g_wd_state);
+    if (st) return st > 0;
+    if (!dm_fps_state) return 0;   // the loader installs the page before the game runs; read again until it is there
+    const char *e = getenv("DM_WIDE_FALLBACK");
+    uint32_t ow = __atomic_load_n((const uint32_t *)(dm_fps_state + 0xa0), __ATOMIC_RELAXED), oh = __atomic_load_n((const uint32_t *)(dm_fps_state + 0x48), __ATOMIC_RELAXED);
+    int on = !(e && !strcmp(e, "0")) && (ow || (oh && oh != 1080));   // the wider shape's output width (+0xa0), or the taller shape's output height (+0x48; loader.c)
+    atomic_store(&g_wd_state, on ? 1 : -1);
+    if (on) LOG("[nvn] wide fallback watchdog armed: widescreen on (state +0xa0=%u, +0x48=%u); %.0f s without a present while the guest waits on the GPU turns it off (DM_WIDE_FALLBACK=0 turns this off)", ow, oh, WIDE_WD_STALL_NS / 1e9);
+    return on;
+}
+static uint64_t wide_wd_slice(uint64_t rem_ns) { return wide_wd_active() && !atomic_load(&g_wd_rescued) && rem_ns > WIDE_WD_SLICE_NS ? WIDE_WD_SLICE_NS : rem_ns; }
+// The marker the front end reads at the next starts (front_ios.m dm_wide_fallback_check): key=value lines, the reason first
+static void wide_wd_marker(double gap_s, uint64_t presents) {
+    const char *root = getenv("DM_ROOT");
+    if (!root || !*root) { LOG("[RED] [nvn] wide fallback: no DM_ROOT, so Documents/wide_fallback.txt cannot be written; widescreen is off for this run only"); return; }
+    char path[1024], when[40] = ""; snprintf(path, sizeof path, "%s/wide_fallback.txt", root);
+    time_t t = time(NULL); struct tm tmv; if (localtime_r(&t, &tmv)) strftime(when, sizeof when, "%Y-%m-%d %H:%M:%S %z", &tmv);
+    FILE *f = fopen(path, "w");
+    if (!f) { LOG("[RED] [nvn] wide fallback: %s cannot be written (%s); widescreen is off for this run only", path, strerror(errno)); return; }
+    fprintf(f, "reason=freeze\ntime=%s\ngap_s=%.1f\npresents=%llu\naspect=%s\nthermal=%d\n", when, gap_s, (unsigned long long)presents, getenv("DM_SCREEN_ASPECT") ?: "", dm_thermal_now());
+    fclose(f);
+}
+static void wide_wd_rescue(uint64_t gap_ns, uint64_t presents) {
+    if (atomic_exchange(&g_wd_rescued, 1)) return;
+    // The wide slots the screen-shape stubs gate on (loader.c dm_fps_state_apply): +0xa0..+0xb3 (the wider shape's output and handheld widths and their floats),
+    // +0xe0..+0x10f (the wide stubs' further slots) and +0x58 (the shape's ratio, which the aspect stubs gate on). Cleared, the stubs take the game's own 16:9
+    // values again; the taller shape's +0x48..+0x50 equal 16:9's own (1080 / 720) under the wider shape and are left as they are
+    __atomic_store_n((uint32_t *)(dm_fps_state + 0x58), 0, __ATOMIC_RELAXED);
+    for (unsigned off = 0xa0; off < 0xb4; off += 4) __atomic_store_n((uint32_t *)(dm_fps_state + off), 0, __ATOMIC_RELAXED);
+    for (unsigned off = 0xe0; off < 0x110; off += 4) __atomic_store_n((uint32_t *)(dm_fps_state + off), 0, __ATOMIC_RELAXED);
+    mtl_present_screen(1920, 1080);
+    LOG("[nvn] wide fallback: no present for %.1f s at present %llu while the guest waited on the GPU; widescreen off for this run (wide slots cleared, picture 1920x1080) and marked in Documents/wide_fallback.txt for the next starts", gap_ns / 1e9, (unsigned long long)presents);
+    wide_wd_marker(gap_ns / 1e9, presents);
+}
+// The stall clock's base: the last present, moved forward by the last activation, settle, or inactive stretch, so host-known pauses never count toward the stall
+static uint64_t wide_wd_base(uint64_t now) {
+    uint64_t seq = atomic_load(&g_fs_settle_seq);
+    if (seq != atomic_load(&g_wd_settle_seen)) { atomic_store(&g_wd_settle_seen, seq); atomic_store(&g_wd_settle_at, now); }
+    uint64_t base = atomic_load(&g_wd_last_present), fi = dm_focus_in_since(), sa = atomic_load(&g_wd_settle_at), pa = atomic_load(&g_wd_pause_at);
+    if (fi > base) base = fi;
+    if (sa > base) base = sa;
+    if (pa > base) base = pa;
+    return base;
+}
+static void wide_wd_check(int from_wait, uint64_t now, uint64_t presents) {
+    if (atomic_load(&g_wd_rescued) || presents < WIDE_WD_ARM_PRESENTS) return;
+    if (dm_focus_now() != 1) { atomic_store(&g_wd_pause_at, now); return; }
+    uint64_t base = wide_wd_base(now);
+    if (!base || now <= base) return;
+    uint64_t gap = now - base;
+    if (from_wait && gap >= 2000000000ull) atomic_store(&g_wd_wait_seen, 1);   // the guest is blocked in a host GPU wait during this stall
+    if (gap >= WIDE_WD_STALL_NS && (from_wait || atomic_load(&g_wd_wait_seen) || atomic_load(&g_wd_acq_since) >= 2)) wide_wd_rescue(gap, presents);
+}
+static void wide_wd_tick(int from_wait) { if (wide_wd_active()) wide_wd_check(from_wait, now_ns(), atomic_load(&g_wd_presents)); }
+static void wide_wd_acquire(void) { if (!wide_wd_active()) return; atomic_fetch_add(&g_wd_acq_since, 1); wide_wd_check(0, now_ns(), atomic_load(&g_wd_presents)); }
+static void wide_wd_present(void) {
+    if (!wide_wd_active()) return;
+    uint64_t now = now_ns(), n = atomic_fetch_add(&g_wd_presents, 1) + 1;
+    wide_wd_check(0, now, n);   // the gap this present ends, judged before the counters restart
+    atomic_store(&g_wd_last_present, now); atomic_store(&g_wd_acq_since, 0); atomic_store(&g_wd_wait_seen, 0);
+    atomic_store(&g_wd_settle_seen, atomic_load(&g_fs_settle_seq)); atomic_store(&g_wd_settle_at, now); atomic_store(&g_wd_pause_at, now);
+}
 // The acquire's two waits for the screen, which the frame step and the pacer read differently:
 // - a drain of frames standing in the display link's queue (nvn_mtl.m mtl_link_drain_take_ns, nvn_link_drain.h) is extra: the screen showed every queued frame for its hold
 //   meanwhile, so the part that made the frame longer than its hold is neither late nor time the game owes (fstep_tick, nvn_fstep_drain_cut). g_fs_drain: in the acquire that
@@ -2361,8 +2449,15 @@ static int acq_pace_do(win_t *o, uint64_t at, uint64_t timeout_ns, uint64_t dead
             if (wait) { *waited = 1; if (deadline < at) { sleep_until_ns(deadline); return 0; } sleep_until_ns(at); }
         }
         if (!present_unpaced(o)) {
-            uint64_t sw = 0;
-            if (!mtl_present_screen_wait_timeout(period / 1e9, acq_rem_ns(timeout_ns, deadline), &sw)) return 0;   // without the display link: until the screen has caught up (nvn_mtl.m, DM_PRESENT_DEPTH)
+            uint64_t sw = 0; int sok = 0;
+            while (!sok) {   // sliced while the widescreen watchdog is active (wide_wd_slice), the same deadline
+                uint64_t rem = acq_rem_ns(timeout_ns, deadline), sl = wide_wd_slice(rem), one = 0;
+                sok = mtl_present_screen_wait_timeout(period / 1e9, sl, &one); sw += one;   // without the display link: until the screen has caught up (nvn_mtl.m, DM_PRESENT_DEPTH)
+                if (sok || sl == rem) break;
+                wide_wd_tick(1);
+                if (timeout_ns != UINT64_MAX && now_ns() >= deadline) break;
+            }
+            if (!sok) return 0;
             if (sw) { *waited = 1; atomic_store(&g_screen_at, now_ns()); }
         }
         drain_ns = mtl_link_drain_take_ns();   // with it: the ticks a drain of standing frames added to the link's wait
@@ -2382,8 +2477,17 @@ static int acq_pace_do(win_t *o, uint64_t at, uint64_t timeout_ns, uint64_t dead
         }
     }
     {
-        uint64_t sa = 0;
-        if (!mtl_snap_acquire_wait_timeout(acq_rem_ns(timeout_ns, deadline), &sa)) return 0;   // ring capacity is waited for before drawing, where the game does not hold its present lock
+        uint64_t sa = 0; int sok = 0;
+        while (!sok) {   // sliced while the widescreen watchdog is active (wide_wd_slice), the same deadline
+            uint64_t rem = acq_rem_ns(timeout_ns, deadline), sl = wide_wd_slice(rem), one = 0;
+            sok = mtl_snap_acquire_wait_timeout(sl, &one); sa += one;   // ring capacity is waited for before drawing, where the game does not hold its present lock
+            if (sok || sl == rem) break;
+            wide_wd_tick(1);
+            // While the app is inactive the watchdog's clock is paused, so slicing would only hold the guest where the unsliced wait proceeds after its own 2 s: finish unsliced
+            if (dm_focus_now() != 1) { sok = mtl_snap_acquire_wait_timeout(acq_rem_ns(timeout_ns, deadline), &one); sa += one; break; }
+            if (timeout_ns != UINT64_MAX && now_ns() >= deadline) break;
+        }
+        if (!sok) return 0;
         if (sa) *waited = 1;
         pace_ns += sa;
     }
@@ -2410,7 +2514,12 @@ static int acq_wait_run(acq_wait_t *aw, uint64_t timeout_ns, int *waited, uint64
         if (aw->done == 0) break;
         if (!timeout_ns) { pthread_mutex_unlock(&acq_mu); return 0; }
         *waited = 1;
-        if (timeout_ns == UINT64_MAX) pthread_cond_wait(&acq_cv, &acq_mu);
+        if (timeout_ns == UINT64_MAX && wide_wd_slice(UINT64_MAX) != UINT64_MAX) {   // sliced for the widescreen watchdog: wake, let it check outside the lock, then re-judge done
+            struct timespec ts = {0, (long)WIDE_WD_SLICE_NS};
+            pthread_cond_timedwait_relative_np(&acq_cv, &acq_mu, &ts);
+            pthread_mutex_unlock(&acq_mu); wide_wd_tick(1); pthread_mutex_lock(&acq_mu);
+        }
+        else if (timeout_ns == UINT64_MAX) pthread_cond_wait(&acq_cv, &acq_mu);
         else {
             uint64_t now = now_ns();
             if (now >= deadline) { pthread_mutex_unlock(&acq_mu); return 0; }
@@ -2459,16 +2568,26 @@ static int acq_wait_run(acq_wait_t *aw, uint64_t timeout_ns, int *waited, uint64
     }
     if (ok && tk) {
         if (!(acq_next ? nvn_queue_present_gpu_ready(tk, 1) : nvn_queue_present_ready(tk))) *waited = 1;
-        uint64_t rem = acq_rem_ns(timeout_ns, deadline);
-        uint64_t w0 = now_ns();
-        ok = acq_next ? nvn_queue_present_gpu_wait_timeout(tk, rem, 1) : nvn_queue_present_wait_timeout(tk, rem);
+        uint64_t w0 = now_ns(); ok = 0;
+        while (!ok) {   // sliced while the widescreen watchdog is active (wide_wd_slice), the same deadline
+            uint64_t rem = acq_rem_ns(timeout_ns, deadline), sl = wide_wd_slice(rem);
+            ok = acq_next ? nvn_queue_present_gpu_wait_timeout(tk, sl, 1) : nvn_queue_present_wait_timeout(tk, sl);
+            if (ok || sl == rem) break;
+            wide_wd_tick(1);
+            if (timeout_ns != UINT64_MAX && now_ns() >= deadline) break;
+        }
         if (ok) atomic_fetch_add(&g_pq_wait_ns, now_ns() - w0);
     }
     if (ok && nx) {
         if (!nvn_queue_present_gpu_ready(nx, 0)) *waited = 1;
-        uint64_t rem = acq_rem_ns(timeout_ns, deadline);
-        uint64_t w0 = now_ns();
-        ok = nvn_queue_present_gpu_wait_timeout(nx, rem, 0);
+        uint64_t w0 = now_ns(); ok = 0;
+        while (!ok) {   // sliced while the widescreen watchdog is active (wide_wd_slice), the same deadline
+            uint64_t rem = acq_rem_ns(timeout_ns, deadline), sl = wide_wd_slice(rem);
+            ok = nvn_queue_present_gpu_wait_timeout(nx, sl, 0);
+            if (ok || sl == rem) break;
+            wide_wd_tick(1);
+            if (timeout_ns != UINT64_MAX && now_ns() >= deadline) break;
+        }
         if (ok) atomic_fetch_add(&g_pq_wait_ns, now_ns() - w0);
     }
 
@@ -2490,6 +2609,7 @@ NVN(nvnWindowAcquireTexture, NVNwindowAcquireTextureResult, NVNwindow *w, NVNsyn
         if (s) nvn_sync_set_acq_fence((sync_t *)s, mtl_last_fence());
         return NVN_WINDOW_ACQUIRE_TEXTURE_RESULT_SUCCESS;
     }
+    wide_wd_acquire();   // the widescreen freeze watchdog: frames being started without presents are its evidence
     // If a prior deferred acquire on this window was never waited on via CPU nvnSyncWait (e.g. only nvnQueueWaitSync), drain its pacing & ticket wait now so pacing stays one wait per frame
     pthread_mutex_lock(&acq_mu);
     acq_wait_t *prev = (acq_wait_t *)o->pending_acq;
@@ -2522,14 +2642,20 @@ NVN(nvnWindowAcquireTexture, NVNwindowAcquireTextureResult, NVNwindow *w, NVNsyn
         acq_pace_do(o, at, UINT64_MAX, UINT64_MAX, &dummy);
         if (tk) {
             uint64_t w0 = now_ns();
-            if (acq_next) nvn_queue_present_gpu_wait_timeout(tk, UINT64_MAX, 1);
-            else nvn_queue_present_wait(tk);
+            if (wide_wd_slice(UINT64_MAX) == UINT64_MAX) {   // no watchdog: the unbounded waits as before
+                if (acq_next) nvn_queue_present_gpu_wait_timeout(tk, UINT64_MAX, 1);
+                else nvn_queue_present_wait(tk);
+            } else {   // sliced for the widescreen watchdog (wide_wd_slice), still unbounded; after a rescue the slice is the whole wait again
+                int ok = 0;
+                while (!ok) { uint64_t sl = wide_wd_slice(UINT64_MAX); ok = acq_next ? nvn_queue_present_gpu_wait_timeout(tk, sl, 1) : nvn_queue_present_wait_timeout(tk, sl); if (!ok && sl != UINT64_MAX) wide_wd_tick(1); }
+            }
             nvn_queue_present_release(tk);
             atomic_fetch_add(&g_pq_wait_ns, now_ns() - w0);
         }
         if (nx) {
             uint64_t w0 = now_ns();
-            nvn_queue_present_gpu_wait_timeout(nx, UINT64_MAX, 0);
+            if (wide_wd_slice(UINT64_MAX) == UINT64_MAX) nvn_queue_present_gpu_wait_timeout(nx, UINT64_MAX, 0);
+            else { int ok = 0; while (!ok) { uint64_t sl = wide_wd_slice(UINT64_MAX); ok = nvn_queue_present_gpu_wait_timeout(nx, sl, 0); if (!ok && sl != UINT64_MAX) wide_wd_tick(1); } }
             nvn_queue_present_release(nx);
             atomic_fetch_add(&g_pq_wait_ns, now_ns() - w0);
         }
@@ -3006,25 +3132,34 @@ static int g_engine_stub = 1;   // the weak dm_fps_lock_engine's answer, for gra
 __attribute__((weak)) int dm_fps_lock_engine(void) { return g_engine_stub; }   // hle_fpslock.c: the host writes fps_target into an engine limiter of this main
 __attribute__((weak)) void dm_ue_cvar_tick(void) {}   // hle_uecvar.c: Unreal's texture streaming pool (profile ue_texture_pool)
 __attribute__((weak)) int dm_movie_hz(void) { return 0; }   // hle_movie.c: the picture rate of the movie playing, 0 when none; graphics unit tests have no movie decoder
-// Thermal cap (iOS): while the device is thermally serious or worse (NSProcessInfo thermalState >= 2) the frame step holds 30 fps, and it goes back to the cap after the device
-// has been fair or better for THERMAL_CALM_NS, so it does not flap. At "serious" iOS caps the GPU clock to about a third: Breath of the Wild's vistas (about 3,000 G-buffer draws)
-// then took 17-26 ms a frame and dropped a frame in most windows; a steady 30 instead also lets the device cool. DM_THERMAL_CAP=0 turns it off; the Mac reports no thermal state
-#define THERMAL_CALM_NS 30000000000ull
-static int thermal_capped(void) {
+// Power cap (iOS): while the device is thermally serious or worse (NSProcessInfo thermalState >= 2) or Low Power Mode is on, the frame rate is held at 30 fps, and it goes
+// back to the cap after the device has been fair or better with Low Power Mode off for POWER_CALM_NS, so it does not flap. At "serious" iOS caps the GPU clock to about a
+// third: Breath of the Wild's vistas (about 3,000 G-buffer draws) then took 17-26 ms a frame and dropped a frame in most windows; a steady 30 instead also lets the device
+// cool. Low Power Mode lowers the CPU and GPU clocks the same way, so it takes the same cap. The clamp is applied by the callers of nvn_fstep_cap (fps_step_cap,
+// high_cap_tick, fps_present_cap): the effective cap is the lower of the player's and 30, and a target of 0 (the game's own interval logic) is held at 30 too (kmin 2),
+// its presents paced at two vsyncs while its own logic follows. DM_FPS_THERMAL_CAP=0 turns it off (DM_THERMAL_CAP=0, its earlier name, is honoured when the new one is
+// unset); the Mac reports no thermal state and no Low Power Mode, so it never caps there
+#define POWER_CALM_NS 30000000000ull
+static int g_power_why;   // the engaged cap's cause, for the log lines that name it: 1 thermal, 2 Low Power Mode, 3 both
+static const char *power_cap_why(void) { return g_power_why == 3 ? "thermal state serious and Low Power Mode" : g_power_why == 2 ? "Low Power Mode" : "thermal state serious"; }
+static int power_capped(void) {
     // Acquire, present and the display-link configuration can ask on different
     // threads. Serialize the sample and its recovery timer as one transition;
     // take the clock inside the lock so samples cannot arrive out of order.
     static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
     static int on = -1, capped; static uint64_t last, calm_since;
     pthread_mutex_lock(&mu);
-    if (on < 0) { const char *e = getenv("DM_THERMAL_CAP"); on = !(e && !strcmp(e, "0")); }
+    if (on < 0) { const char *e = getenv("DM_FPS_THERMAL_CAP"); if (!e) e = getenv("DM_THERMAL_CAP"); on = !(e && !strcmp(e, "0")); }
     if (on) {
         uint64_t now = now_ns();
-        if (now - last >= 1000000000ull) {   // the thermal state is read once a second
+        if (now - last >= 1000000000ull) {   // the thermal state and Low Power Mode are read once a second
             last = now;
-            int th = dm_thermal_now();
-            if (th >= 2) { calm_since = 0; if (!capped) { capped = 1; LOG("[nvn] thermal state %d: the frame step holds 30 fps until the device is fair again for %llu s (DM_THERMAL_CAP=0 turns this off)", th, THERMAL_CALM_NS / 1000000000ull); } }
-            else if (capped) { if (!calm_since) calm_since = now; else if (now - calm_since >= THERMAL_CALM_NS) { capped = 0; LOG("[nvn] thermal state %d for %llu s: back to the frame rate cap", th, THERMAL_CALM_NS / 1000000000ull); } }
+            int th = dm_thermal_now(), lpm = dm_low_power_now(), hot = th >= 2 || lpm;
+            if (hot) {
+                calm_since = 0; g_power_why = (th >= 2) + (lpm ? 2 : 0);
+                if (!capped) { capped = 1; LOG("[nvn] power cap: %s (thermal state %d, Low Power Mode %s): the frame rate holds 30 fps until the device is fair and Low Power Mode is off for %llu s (DM_FPS_THERMAL_CAP=0 turns this off)", power_cap_why(), th, lpm ? "on" : "off", POWER_CALM_NS / 1000000000ull); }
+            }
+            else if (capped) { if (!calm_since) calm_since = now; else if (now - calm_since >= POWER_CALM_NS) { capped = 0; LOG("[nvn] power cap: thermal state %d and Low Power Mode off for %llu s: back to the frame rate cap", th, POWER_CALM_NS / 1000000000ull); } }
         }
     }
     int result = capped;
@@ -3034,7 +3169,7 @@ static int thermal_capped(void) {
 // 120 fps (profile fps_max 120, DM_FPS_TARGET=120): an engine limiter the host writes (hle_fpslock.c) follows the frame step, counted here in ticks of 1/120 s: hold 1 is 120 fps, hold 2 is 60.
 // A game may step by its target whatever the frames really take (Fire Emblem Fortune's Weave: 60.0 / target a frame), so a target of 120 at 70 frames a second is a game at 58% speed, and
 // on a 60 Hz screen at half speed: late frames step the hold up (nvn_fstep.h), the target follows the hold, and the game's step stays what the screen shows. The cap is 60 on a screen
-// below 120 Hz, while a movie plays (its pictures are paced for the Switch's 30 and 60) and under the thermal cap. No window (headless): nothing limits the rate but the pacer's clock.
+// below 120 Hz, while a movie plays (its pictures are paced for the Switch's 30 and 60), and 30 under the power cap. No window (headless): nothing limits the rate but the pacer's clock.
 // A game with a frame step state page is out: its stubs hand the game whole vsyncs of 1/60 s
 static int g_fps_high = -1;
 static _Atomic int g_high_cap = 60;
@@ -3057,8 +3192,8 @@ static int fstep_hz(void) { return fps_high() || fstep_t120() ? 120 : 60; }   //
 static void high_cap_tick(void) {
     static int win = -1, link_env = -1;
     if (win < 0) { win = mtl_display_hz() != 0; link_env = getenv("DM_PRESENT_LINK") != NULL; }
-    int ok = !win || front_screen_max_fps() >= 120, movie = dm_movie_hz(), cap = ok && !movie && !thermal_capped() ? 120 : 60;
-    static int was; if (cap != was) { LOG("[nvn] 120 fps: cap %d → %d fps (%s)", was, cap, cap == 120 ? "the screen shows it" : !ok ? "the screen is below 120 Hz" : movie ? "movie playing" : "thermal state serious"); was = cap; }
+    int ok = !win || front_screen_max_fps() >= 120, movie = dm_movie_hz(), capped = power_capped(), cap = capped ? 30 : !ok || movie ? 60 : 120;
+    static int was; if (cap != was) { LOG("[nvn] 120 fps: cap %d → %d fps (%s)", was, cap, cap == 120 ? "the screen shows it" : cap == 30 ? power_cap_why() : !ok ? "the screen is below 120 Hz" : "movie playing"); was = cap; }
     atomic_store(&g_high_cap, cap);
     if (!link_env) mtl_link_mode_set(ok ? 2 : 1);
 }
@@ -3079,11 +3214,12 @@ static const char *fps40_refused(void) {
 }
 static int fps_step_cap(void) {
     if (!dm_fps_state) return fps_high() ? atomic_load(&g_high_cap) : 0;
-    float t = nvn_fstep_target(dm_fps_state);
-    if (t <= 0) return 0;
-    // Movies and a 30 fps target still need thermal samples: heat must reset the
+    // Movies, a 30 fps target, and a target of 0 still need power samples: heat must reset the
     // calm interval, and cooling during those caps counts towards recovery.
-    int c = nvn_fstep_cap(t, dm_movie_hz(), thermal_capped());   // a movie: its player takes a picture per game frame, so the step follows its pictures whatever the target, the thermal cap aside (hle_movie.c dm_movie_hz)
+    int capped = power_capped();
+    float t = nvn_fstep_target(dm_fps_state);
+    if (t <= 0) return capped ? 30 : 0;   // the game's own interval logic: the power cap still holds its presents at 30 (kmin 2), and the game follows its frame times
+    int c = nvn_fstep_cap(t, dm_movie_hz(), capped);   // a movie: its player takes a picture per game frame, so the step follows its pictures whatever the target, the power cap aside (hle_movie.c dm_movie_hz)
     if (c == 40) {
         const char *why = fps40_refused(); static _Atomic(const char *) why_was;
         if (why != atomic_exchange(&why_was, why) && why) LOG("[nvn] 40 fps: %s, so the frame step holds 30", why);
@@ -3117,6 +3253,7 @@ static int fps_present_cap(void) {
             g_present_cap=0;
         }
     }
+    if (g_present_cap > 30 && power_capped()) return 30;   // the power cap over an engine limiter's cap, as over the frame step's
     return g_present_cap;
 }
 static nvn_fstep g_fs;   // present thread only
@@ -3251,6 +3388,7 @@ static int fstep_hold(void) {
 static int fstep_kmax(int c, const char **why) {
     int t120 = fstep_t120(), kv = t120 ? 2 : 1, kmin = fstep_hz() / c;
     if (!fstep_hold()) { *why = "fps_hold off: frames are not held longer than the cap's vsyncs"; return kmin; }
+    if (fps_high() && c == 30) { *why = "the power cap holds 30 fps: 4 ticks of 1/120 s, and no longer"; return 4; }
     if (fps_high()) { *why = "120 fps: the game steps by its target, so a late frame steps down to 60 and no further"; return 2; }
     if (c == 40 && t120) { *why = "at 40 fps the hold falls back one tick to 30 fps (4 ticks of 1/120 s) and no further"; return 4; }
     if (kmin >= 2 * kv) { *why = "the 30 fps cap's display link runs at 30 Hz, where a hold of 3 would take 66.7 ms; late frames are shown at the next vsync of a 60 Hz link instead"; return 2 * kv; }
@@ -3379,12 +3517,13 @@ static const int *present_crop(const int win[4], int tw, int th, int lc[4]) {
 NVN(nvnQueuePresentTexture, void, NVNqueue *q, NVNwindow *w, int idx) {
     (void)q; win_t *o = (win_t *)w; o->presents++;
     if (o->offscreen) return;   // dropped (nvnWindowInitialize)
+    wide_wd_present();   // the widescreen freeze watchdog: this present ends the stall it judges
     dm_ue_cvar_tick();
     if (fps_high()) high_cap_tick();
     int movie = dm_movie_hz();
     if (dm_fps_state) __atomic_store_n((uint32_t *)(dm_fps_state + 4), (uint32_t)(movie != 0), __ATOMIC_RELAXED);   // the stubs' copy of the movie state (hle.h)
     int c = fps_step_cap();
-    if (dm_fps_state) { static int was; if (c != was) { char why[64] = ""; if (movie) snprintf(why, sizeof why, " (a movie of %d pictures a second)", movie); else if (c == 30 && was > 30 && thermal_capped()) snprintf(why, sizeof why, " (thermal state serious)");
+    if (dm_fps_state) { static int was; if (c != was) { char why[128] = ""; if (movie) snprintf(why, sizeof why, " (a movie of %d pictures a second)", movie); else if (c == 30 && was > 30 && power_capped()) snprintf(why, sizeof why, " (power cap: %s)", power_cap_why()); else if (c == 30 && !was && power_capped()) snprintf(why, sizeof why, " (power cap: %s; the game's own interval logic held at 30)", power_cap_why());
         else if (c == 30 && was > 30 && nvn_fstep_target(dm_fps_state) > 30) snprintf(why, sizeof why, " (40 fps not shown here: the line above)");
         char kw[256] = ""; const char *kwhy; if (c) snprintf(kw, sizeof kw, ": hold at most %d %s, %s", fstep_kmax(c, &kwhy), fstep_t120() ? "ticks of 1/120 s" : "vsyncs", kwhy);   // the cap and why the hold may not rise above it, so a log shows both at once
         LOG("[nvn] frame step cap %d → %d fps at present %llu%s%s", was, c, (unsigned long long)o->presents, why, kw); was = c; } }

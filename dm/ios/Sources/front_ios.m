@@ -9,6 +9,8 @@
 #import <AVFAudio/AVFAudio.h>
 #include <errno.h>
 #include <stdatomic.h>   // g_screen_hz: read on the main thread, used from the render thread (front_screen_max_fps)
+#include <os/proc.h>   // os_proc_available_memory (dm_available_memory_mb)
+#include <time.h>   // the wide fallback markers' timestamps
 #include "front.h"
 #include "hle.h"
 #include "dm.h"
@@ -29,6 +31,10 @@ bool front_ios_hud_enabled_from_saved_choice(void);   // main.m: the saved choic
 bool dm_show_launcher(void *view_controller, void (*done)(void));   // Launcher.swift: false = no launcher (no dm/launcher.json, or DM_LAUNCHER=0)
 
 static CAMetalLayer *g_layer;
+void dm_wide_fallback_check(void);   // the widescreen freeze/crash fallback (below, by the power watch): the last run's verdict, taken before the launcher shows
+int dm_wide_fallback_active(void);
+static void dm_run_state_write(void);
+static void dm_clean_exit_write(void);
 static void front_ios_notify_setup(void);
 static void front_ios_notify_ask(void);
 static void front_ios_power_watch(void);
@@ -113,6 +119,7 @@ static void launcher_done(void) { [g_root startGame]; }
 }
 - (void)viewDidLoad {
     [super viewDidLoad];
+    dm_wide_fallback_check();   // before the launcher (viewDidAppear): a crash with widescreen on marks it off, and the launcher shows why
     self.view.backgroundColor = UIColor.blackColor;
 #if __has_include(<UIKit/UIHingeInteraction.h>)
     if (@available(iOS 27.1, *)) {
@@ -152,6 +159,8 @@ static void launcher_done(void) { [g_root startGame]; }
 // The game view, the pad and the frame-rate counter are made once the launcher has set the switches they read (DM_SHOW_FPS, DM_METAL_HUD); the host's loading began at app launch (main.m)
 - (void)startGame {
     if (self.game) return;
+    dm_wide_fallback_check();   // the launcher has applied its choices by now; the fallback overrides them for this run
+    if (dm_wide_fallback_active()) { setenv("DM_SCREEN_ASPECT", "0", 1); LOG("front end: wide fallback: DM_SCREEN_ASPECT forced to 0 for this run (Documents/wide_fallback.txt; re-enable widescreen in the launcher)"); }
     dm_cloud_saves_env();   // DM_SAVE_SYNC from the launcher's Cloud saves pick, before the game's first save mount reads it (CloudSaves.m, save_sync.h)
     front_hud_env();   // apply the Play selection before the device check and game view (GitHub issue #840)
     const char *dev = front_ios_device_check();
@@ -166,6 +175,7 @@ static void launcher_done(void) { [g_root startGame]; }
             setenv("DM_SCREEN_ASPECT", v, 1); LOG("front end: picture shape auto: window %.0fx%.0f points (%.3f:1) → DM_SCREEN_ASPECT=%s", sz.width, sz.height, r, v);
         }
     }
+    dm_run_state_write();   // the wide fallback's record of this run (the aspect is final here, before the host writes the state page), and its clean-exit marker cleared
     dm_rotation_set(NULL);   // the launcher's pick (Play put it in the environment), a saved one with DM_LAUNCHER=0, or an env file's
     self.fill = dm_picture_fill(getenv("DM_PICTURE_FIT"));
     if (self.fill) LOG("front end: picture Fill (DM_PICTURE_FIT=fill), the 16:9 picture covers the screen in landscape and its edges are cropped");
@@ -351,6 +361,82 @@ static _Atomic double g_brightness = -1;
 int dm_thermal_now(void) { return (int)NSProcessInfo.processInfo.thermalState; }
 int dm_low_power_now(void) { return NSProcessInfo.processInfo.lowPowerModeEnabled; }   // the frame step does not probe in it (hle_nvn.c fstep_cpu_slowed)
 double dm_brightness_now(void) { return g_brightness; }
+// The memory the system still lets this process take (os_proc_available_memory), in MiB; -1 when the system does not report it. At the launcher, before the game loads,
+// it stands close to the process's memory limit, so under 3 GB the signature likely carries no increased-memory entitlement and the system may close the game under
+// load: the launcher warns about it (Launcher.swift), and the power watch logs it. Read by the launcher through its @_silgen_name declaration
+int dm_available_memory_mb(void) { size_t b = os_proc_available_memory(); return b ? (int)(b >> 20) : -1; }
+
+// Widescreen freeze/crash fallback, the front end's half (the watchdog that turns widescreen off mid-run is hle_nvn.c wide_wd_*). Three marker files in Documents
+// (DM_ROOT, main.m): run_state.txt, written as each run starts (whether widescreen is on, and its aspect); clean_exit.txt, cleared as a run starts and written when
+// it ends cleanly (a player's quit through exit(), the program hand-over, or UIApplicationWillTerminate; a crash and a swipe-kill write neither); and
+// wide_fallback.txt, written when widescreen is turned off for safety (the watchdog's freeze rescue, or here after a crash). A start whose previous run left no
+// clean-exit marker, whose previous log (log.prev.txt, main.m's rotation) holds a CRASH line, and whose run state had widescreen on counts as a crash with
+// widescreen on: wide_fallback.txt is written, this and later starts force DM_SCREEN_ASPECT=0 in startGame (after the launcher applied its choices, before the host
+// writes the state page), and the launcher shows the marker with a button that deletes it to re-enable widescreen. DM_WIDE_FALLBACK=0 turns the whole fallback off
+static int dm_wide_fallback_env_on(void) { const char *e = getenv("DM_WIDE_FALLBACK"); return !(e && !strcmp(e, "0")); }
+static int dm_doc_path(char *out, size_t cap, const char *name) { const char *r = getenv("DM_ROOT"); if (!r || !*r) return 0; snprintf(out, cap, "%s/%s", r, name); return 1; }
+static int dm_doc_exists(const char *name) { char p[1024]; return dm_doc_path(p, sizeof p, name) && access(p, F_OK) == 0; }
+static void dm_doc_time(char *out, size_t cap) { time_t t = time(NULL); struct tm tmv; if (localtime_r(&t, &tmv)) strftime(out, cap, "%Y-%m-%d %H:%M:%S %z", &tmv); else snprintf(out, cap, "unknown"); }
+static int dm_doc_write(const char *name, const char *content) {
+    char p[1024]; if (!dm_doc_path(p, sizeof p, name)) return 0;
+    FILE *f = fopen(p, "w"); if (!f) { LOG("[RED] front end: %s cannot be written (%s)", p, strerror(errno)); return 0; }
+    fputs(content, f); fclose(f); return 1;
+}
+static int dm_doc_read(const char *name, char *buf, size_t cap) {   // the file's head, NUL-terminated; 0 when it cannot be read
+    char p[1024]; if (!dm_doc_path(p, sizeof p, name)) return 0;
+    FILE *f = fopen(p, "r"); if (!f) return 0;
+    size_t n = fread(buf, 1, cap - 1, f); fclose(f); buf[n] = 0; return 1;
+}
+static int dm_prev_log_crashed(void) {   // log.prev.txt's tail holds the crash handler's line (crash.c: "[dm] CRASH sig=")
+    char p[1024]; if (!dm_doc_path(p, sizeof p, "log.prev.txt")) return 0;
+    FILE *f = fopen(p, "r"); if (!f) return 0;
+    if (fseek(f, 0, SEEK_END) == 0) { long sz = ftell(f); fseek(f, sz > 1048576 ? sz - 1048576 : 0, SEEK_SET); }   // the last megabyte, or the whole log when it is shorter
+    static char buf[1048577]; size_t n = fread(buf, 1, sizeof buf - 1, f); fclose(f); buf[n] = 0;
+    return strstr(buf, "CRASH sig=") != NULL;
+}
+static int dm_prev_run_wide(char *aspect, size_t cap) {   // run_state.txt of the previous start: 1 when its widescreen was on
+    char buf[256]; if (!dm_doc_read("run_state.txt", buf, sizeof buf)) return 0;
+    const char *a = strstr(buf, "aspect="); if (a) { a += 7; size_t n = strcspn(a, "\n"); if (n >= cap) n = cap - 1; memcpy(aspect, a, n); aspect[n] = 0; }
+    return strstr(buf, "wide=1") != NULL;
+}
+void dm_wide_fallback_check(void) {
+    static int done; if (done++) return;
+    char probe[1024]; if (!dm_doc_path(probe, sizeof probe, "wide_fallback.txt")) return;   // no Documents (boot found no game files): nothing to judge
+    if (!dm_wide_fallback_env_on()) { LOG("front end: wide fallback off (DM_WIDE_FALLBACK=0)"); return; }
+    if (dm_doc_exists("wide_fallback.txt")) { LOG("front end: wide fallback marker present: widescreen stays off until re-enabled in the launcher"); return; }
+    char aspect[32] = ""; int clean = dm_doc_exists("clean_exit.txt"), wide = dm_prev_run_wide(aspect, sizeof aspect), crash = dm_prev_log_crashed();
+    LOG("front end: last run: %s, widescreen %s%s%s%s, previous log %s", clean ? "ended cleanly" : "no clean-exit marker", wide ? "on" : "off",
+        wide && aspect[0] ? " (aspect " : "", wide && aspect[0] ? aspect : "", wide && aspect[0] ? ")" : "", crash ? "holds a CRASH line" : "holds no CRASH line");
+    if (!clean && crash && wide) {
+        char when[40], content[192]; dm_doc_time(when, sizeof when);
+        snprintf(content, sizeof content, "reason=crash\ntime=%s\naspect=%s\n", when, aspect);
+        if (dm_doc_write("wide_fallback.txt", content)) LOG("front end: the last run crashed with widescreen on: widescreen disabled until re-enabled in the launcher (Documents/wide_fallback.txt)");
+    }
+}
+int dm_wide_fallback_active(void) { return dm_wide_fallback_env_on() && dm_doc_exists("wide_fallback.txt"); }
+static int g_run_wide; static char g_run_aspect[32];
+static void dm_clean_exit_write(void) {
+    if (!dm_wide_fallback_env_on()) return;
+    char when[40], content[160]; dm_doc_time(when, sizeof when);
+    snprintf(content, sizeof content, "time=%s\nwide=%d\naspect=%s\n", when, g_run_wide, g_run_aspect);
+    dm_doc_write("clean_exit.txt", content);
+}
+static void dm_run_state_write(void) {
+    if (!dm_wide_fallback_env_on()) return;
+    const char *a = getenv("DM_SCREEN_ASPECT"); int wide = 0;
+    if (a && *a && strcmp(a, "0")) { char *end; float v = strtof(a, &end); wide = end != a && !*end && v >= 1.3f && v <= 2.4f; }   // loader.c's range: outside it the game keeps 16:9
+    g_run_wide = wide; snprintf(g_run_aspect, sizeof g_run_aspect, "%s", a ?: "");
+    char when[40], content[160]; dm_doc_time(when, sizeof when);
+    snprintf(content, sizeof content, "wide=%d\naspect=%s\ntime=%s\n", wide, g_run_aspect, when);
+    dm_doc_write("run_state.txt", content);
+    char p[1024]; if (dm_doc_path(p, sizeof p, "clean_exit.txt")) unlink(p);   // this run is unclean until it ends cleanly
+    static int hooked;
+    if (!hooked++) {
+        atexit(dm_clean_exit_write);   // a player's quit through exit(); the graceful exit's _exit and a swipe-kill write no marker, and neither holds a CRASH line
+        [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationWillTerminateNotification object:nil queue:nil usingBlock:^(NSNotification *n) { (void)n; dm_clean_exit_write(); }];
+    }
+    LOG("front end: run state recorded: widescreen %s (DM_SCREEN_ASPECT=%s); the clean-exit marker is cleared until this run ends cleanly", wide ? "on" : "off", a ?: "(unset)");
+}
 static void front_ios_power_watch(void) {
     g_brightness = UIScreen.mainScreen.brightness;
     [NSNotificationCenter.defaultCenter addObserverForName:UIScreenBrightnessDidChangeNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *n) { (void)n; g_brightness = UIScreen.mainScreen.brightness; }];
@@ -360,7 +446,8 @@ static void front_ios_power_watch(void) {
         (void)n; LOG("front end: Low Power Mode → %s (%.0f s after launch)", dm_low_power_now() ? "on" : "off", (now_ns() - g_t0_ns) / 1e9); screen_refresh(); }];
     [NSNotificationCenter.defaultCenter addObserverForName:UIScreenModeDidChangeNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *n) { (void)n; screen_refresh(); }];
     screen_refresh();
-    LOG("front end: thermal state %d, brightness %.2f, Low Power Mode %s, screen %d Hz", dm_thermal_now(), g_brightness, dm_low_power_now() ? "on" : "off", front_screen_max_fps());
+    LOG("front end: thermal state %d, brightness %.2f, Low Power Mode %s, screen %d Hz, available memory %d MB", dm_thermal_now(), g_brightness, dm_low_power_now() ? "on" : "off", front_screen_max_fps(), dm_available_memory_mb());
+    if (dm_available_memory_mb() >= 0 && dm_available_memory_mb() < 3072) LOG("[RED] front end: available memory %d MB is under 3 GB: the system may close the game under load; reinstall with a signature that carries the increased-memory entitlement", dm_available_memory_mb());
 }
 
 // Frame-rate counter: the frames put on screen in the last second (nvn_mtl.m counts them for NVN and for the Vulkan layer alike; frames the display link merged away are not counted).
@@ -486,6 +573,7 @@ static void handoff_notice(NSString *text) {   // the game is ending: no sound, 
     });
 }
 void front_program_handoff(int index, const char *name) {   // front.h; on the guest thread that called oe::ExecuteProgram or oe::RequestToRelaunchApplication, before the graceful exit
+    dm_clean_exit_write();   // the hand-over ends this run cleanly: the next start must not read it as a crash (the wide fallback's clean-exit marker)
     if (!multi_program()) {
         handoff_notice(@"The game restarts.\nOpen the app again to continue.");
         LOG("front end: the app ends to start again; the player is asked to open it again");

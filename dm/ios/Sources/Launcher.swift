@@ -9,6 +9,24 @@ import os
 
 private func info(_ key: String) -> Any? { Bundle.main.object(forInfoDictionaryKey: key) }
 
+/// The memory the system still lets this process take, in MiB (-1: not reported); front_ios.m dm_available_memory_mb. Declared here, not in the bridging header,
+/// so this file carries its own link to it
+@_silgen_name("dm_available_memory_mb") private func dmAvailableMemoryMB() -> Int32
+
+/// Documents/wide_fallback.txt (front_ios.m, hle_nvn.c): widescreen was turned off for safety; its reason= line says why ("freeze" or "crash")
+private func wideFallbackReason() -> String? {
+    if getenv("DM_WIDE_FALLBACK").map({ String(cString: $0) }) == "0" { return nil }
+    guard let doc = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first,
+          let text = try? String(contentsOf: doc.appendingPathComponent("wide_fallback.txt"), encoding: .utf8) else { return nil }
+    for line in text.split(separator: "\n") where line.hasPrefix("reason=") { return String(line.dropFirst("reason=".count)) }
+    return ""
+}
+
+private func clearWideFallback() {
+    guard let doc = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first else { return }
+    try? FileManager.default.removeItem(at: doc.appendingPathComponent("wide_fallback.txt"))
+}
+
 
 /// Cloud saves: an iCloud Drive folder shared with the Mac app (chosen in its settings window's
 /// Cloud saves too). The host brings the save in from there when the game starts and
@@ -99,6 +117,8 @@ private struct LauncherView: View {
     @ObservedObject var m: LauncherModel
     let play: () -> Void
     @State private var memory = os_proc_available_memory()
+    @State private var memoryMB = dmAvailableMemoryMB()
+    @State private var wideFallback = wideFallbackReason()
     @State private var checking = false
     @State private var check = 0   // which Play the running check is for: one the player went on from without it is dropped
     @State private var report: SaveSyncReport?
@@ -141,11 +161,12 @@ private struct LauncherView: View {
         .task {
             while !Task.isCancelled {
                 memory = os_proc_available_memory()
+                memoryMB = dmAvailableMemoryMB()
                 try? await Task.sleep(for: .seconds(2))
             }
         }
         // Rotation turns the screen as soon as it is picked, before Play (front_ios.m dm_rotation_set); the saved pick at once when the screen shows
-        .onAppear { if let v = m.values["DM_ROTATION"] { dm_rotation_set(v) } }
+        .onAppear { wideFallback = wideFallbackReason(); if let v = m.values["DM_ROTATION"] { dm_rotation_set(v) } }
         .onChange(of: m.values["DM_ROTATION"]) { _, v in if let v { dm_rotation_set(v) } }
     }
 
@@ -182,11 +203,27 @@ private struct LauncherView: View {
             }
             // The background save check reads the selected folder until it returns.
             CloudSavesSection(checking: checking)
+            if let reason = wideFallback {
+                Section {
+                    Button("重新启用宽屏") { clearWideFallback(); wideFallback = nil }
+                } header: {
+                    Text("宽屏已自动关闭")
+                } footer: {
+                    Text(reason == "freeze" ? "上次运行检测到画面冻结，宽屏已被自动关闭以保证稳定。重新启用后，下次开始游戏时生效。"
+                         : reason == "crash" ? "上次运行崩溃时宽屏开启，宽屏已被自动关闭。重新启用后，下次开始游戏时生效。"
+                         : "宽屏已被自动关闭以保证稳定。重新启用后，下次开始游戏时生效。")
+                }
+            }
             Section {
                 HStack {
                     Text("可用内存")
                     Spacer()
                     Text(ByteCountFormatter.string(fromByteCount: Int64(memory), countStyle: .memory)).monospacedDigit().foregroundStyle(.secondary)
+                }
+            } footer: {
+                if memoryMB >= 0 && memoryMB < 3072 {
+                    Text("内存上限偏低（约 \(String(format: "%.1f", Double(memoryMB) / 1024)) GB），游戏可能被系统关闭。建议用包含大内存权限的签名重装。")
+                        .foregroundStyle(.orange)
                 }
             }
         }

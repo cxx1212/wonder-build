@@ -5,3 +5,6 @@
 #import <Metal/Metal.h>
 
 id<MTLLibrary> host_msl_lib(id<MTLDevice> dev, id<MTL4Compiler> comp, const char *name, NSError **e);
+// A host library compiled from source the host carries itself (the SMAA present passes, nvn_mtl.m), cached by device and name like host_msl_lib's: compiled once, through
+// comp when there is one, else the device. A compile failure is logged and reported in *e; the caller keeps its non-shader path (no [RED] here: the caller decides)
+id<MTLLibrary> host_msl_lib_source(id<MTLDevice> dev, id<MTL4Compiler> comp, const char *name, const char *src, NSError **e);

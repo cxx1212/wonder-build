@@ -418,10 +418,12 @@ static void read_layout(module_t *m, const char *dir) {
         else if (!strcmp(key, "RO_OFF")) m->ro_off = v;
         else if (!strcmp(key, "DATA_OFF")) m->data_off = v;
         else if (!strcmp(key, "FPS_STATE_OFF")) m->fps_state_off = v;
+        else if (!strcmp(key, "WIDEN_SLOTS")) m->widen_slots_off = v;
         else if (!strcmp(key, "RENDER_SCALE")) m->render_scale_max = (uint32_t)v;
         else if (!strcmp(key, "MOVIE_NATIVE_COLOR_KEYS")) m->movie_native_color_keys = v == 1;
         else if (!strcmp(key, "STEP_MAX")) m->step_max = (uint32_t)v;
         else if (!strcmp(key, "FRAME_STEP_120")) m->fstep_t120 = v != 0;
+        else if (!strcmp(key, "WONDER_CHEATS")) m->cheat_stubs = (uint32_t)v;
         else if (!strcmp(key, "UE_MALLOC_VT")) m->ue_malloc_vt = v;
         else if (!strcmp(key, "UE_MALLOC_SLOT")) m->ue_malloc_slot = (unsigned)v;
         else if (!strcmp(key, "FPS_TARGET_PTR")) m->fps_target_ptr = v;
@@ -481,11 +483,14 @@ int dm_fps_step_max;   // the largest step the stubs give the game (STEP_MAX in 
 static const char *g_fps_mod;   // the module holding the state page (for the log)
 static float g_render_scale_max = 1.0f;   // the render-scale stub's largest scale (RENDER_SCALE in its fixups table; 1 for a stub that only lowers the game's size)
 static int g_fstep_t120;                  // the frame step stub takes ticks of 1/120 s (the FRAME_STEP_120 capability): the page's unit (+0x38) is 120, and 40 fps is taken
+static uint32_t g_cheat_stubs;            // build-time stubs for the launcher's cheat switches (the WONDER_CHEATS fixup): their switches land at state +0xc0..
+static uint8_t *g_widen_slots;            // a stub-area slot block of a module without a state page (WIDEN_SLOTS): the wider screen's replacement values land there too
 static void install_fps_state(module_t *m) {
     if (m->fps_state_off + 0x40 > m->size || m->fps_state_off < m->key_page_off + m->key_page_size) die("%s: frame step state page out of range", m->name);
     dm_fps_state = m->base + m->fps_state_off; g_fps_mod = m->name; dm_fps_step_max = (int)m->step_max;
     if (m->render_scale_max > 1) g_render_scale_max = (float)m->render_scale_max;
     g_fstep_t120 = m->fstep_t120;
+    g_cheat_stubs = m->cheat_stubs;
 }
 // The settings in the state page, written when the game starts (main.c, after host loading): on iOS the loading runs at app launch, before the launcher has set DM_FPS_TARGET and
 // DM_RENDER_SCALE (Launcher.swift), and nothing reads the page before the game runs
@@ -540,6 +545,23 @@ void dm_fps_state_apply(void) {
             if (hv && sscanf(hv, "%f,%f,%f,%f,%f", &anc[2], &anc[3], &anc[4], &anc[5], &anc[6]) < 4) LOG("[RED] DM_SCREEN_HUD=%s: <edge>,<listed>,<full width>,<full height>[,<widest>]; keeping the rest", hv);
             memcpy(dm_fps_state + 0x80, anc, sizeof anc);
             LOG("%s: screen shape: HUD moves out by %.0f (edge %.0f), panes %.0fx%.0f or larger stretched %.3f", g_fps_mod, anc[0], anc[2], anc[4], anc[5], anc[1]);
+            // The wider screen's replacement constants (Super Mario Bros. Wonder's patches.py): the width factor and the scaled
+            // widths its size stubs load, the fixed-point aspect, and the ortho frustum's wide field of view (DM_WIDE_FOV, the
+            // game's 15.5 by default off). A slot of 0 runs the game's own constant, so only the wide shape writes them. The sdk
+            // module's slot block (WIDEN_SLOTS) takes the same values in its own layout
+            float kw = (float)ow / 1920.0f, f640 = 640.0f * kw, f960 = 960.0f * kw, f1280 = (float)hw, f1920 = (float)ow;
+            uint32_t i640 = (uint32_t)(640.0f * kw + 0.5f), i1024 = (uint32_t)(1024.0f * kw + 0.5f), aspcap = (uint32_t)(r * 4096.0f + 0.5f);
+            float fovw = 17.0f; const char *fv = getenv("DM_WIDE_FOV");
+            if (fv) { char *end; float v = strtof(fv, &end); if (end == fv || *end || !(v > 0.0f && v < 40.0f)) LOG("[RED] DM_WIDE_FOV=%s: the wide ortho field of view, 0 to 40; keeping 17.0", fv); else fovw = v; }
+            memcpy(dm_fps_state + 0xe0, &kw, 4); memcpy(dm_fps_state + 0xe4, &f640, 4); memcpy(dm_fps_state + 0xe8, &f960, 4);
+            memcpy(dm_fps_state + 0xec, &f1280, 4); memcpy(dm_fps_state + 0xf0, &f1920, 4);
+            memcpy(dm_fps_state + 0xf4, &i640, 4); memcpy(dm_fps_state + 0xf8, &hw, 4); memcpy(dm_fps_state + 0xfc, &ow, 4);
+            memcpy(dm_fps_state + 0x100, &aspcap, 4); memcpy(dm_fps_state + 0x104, &fovw, 4); memcpy(dm_fps_state + 0x108, &i1024, 4);
+            if (g_widen_slots) {
+                memcpy(g_widen_slots + 0x00, &hw, 4); memcpy(g_widen_slots + 0x04, &f640, 4); memcpy(g_widen_slots + 0x08, &i1024, 4);
+                memcpy(g_widen_slots + 0x0c, &r, 4); memcpy(g_widen_slots + 0x10, &tol, 4); memcpy(g_widen_slots + 0x14, &wide, 4);
+            }
+            LOG("%s: screen shape: size constants scaled by %.3f (640→%.0f, 1280→%u, 1920→%u), wide field of view %.1f", g_fps_mod, kw, f640, hw, ow, fovw);
             LOG("%s: screen shape %.3f: output %ux%u, handheld %ux%u (DM_SCREEN_ASPECT; only builds with screen-shape stubs follow it)", g_fps_mod, a, ow, oh, hw, lh);
         }
         else {
@@ -571,6 +593,20 @@ void dm_fps_state_apply(void) {
             LOG("%s: screen shape %.3f: output 1920x%u, layout 1280x%u (DM_SCREEN_ASPECT; only builds with screen-shape stubs follow it)", g_fps_mod, a, oh, lh);
         }
     }
+    // The launcher's cheat switches for a build whose patches stub them (WONDER_CHEATS): DM_CHEAT_SLOT1..8 hold a cheat's
+    // name (on) or "!" and its name (off), the launcher's defaults are on, and a slot the launcher did not set keeps the
+    // cheat file's saved state, which the delivered .enabled file also has on: unset is on. The stubs read +0xc0 + 4*(slot-1)
+    if (g_cheat_stubs) {
+        int on = 0;
+        for (int s = 1; s <= 8; s++) {
+            char var[24]; snprintf(var, sizeof var, "DM_CHEAT_SLOT%d", s);
+            const char *v = getenv(var);
+            uint32_t f = !v || !*v || v[0] != '!';
+            memcpy(dm_fps_state + 0xc0 + 4 * (s - 1), &f, 4);
+            on += f && s <= 4;
+        }
+        LOG("%s: cheats: build-time stubs take the launcher switches (state +0xc0): %d of 4 on", g_fps_mod, on);
+    }
     char cap[32]; snprintf(cap, sizeof cap, ", capped at %d fps", t);
     LOG("%s: frame step %s%s (%s)", g_fps_mod, !t ? "as the game sets it" : g_fstep_t120 ? "in ticks of 1/120 s decided by the host" : "in whole vsyncs decided by the host", t ? cap : "", e ? "DM_FPS_TARGET" : "game profile fps_target");
 }
@@ -582,6 +618,10 @@ static void install_key_page(module_t *m) {
     for (int k = 0; k < KEY_N; k++) if (!page[m->key_idx[k]]) die("%s: key page entry %d is 0 (host key not created) -- the game would read TSD slot 0", m->name, k);
     if (mprotect(m->base + m->key_page_off, m->key_page_size, PROT_READ)) die("%s key page mprotect", m->name);
     if (m->fps_state_off) install_fps_state(m);
+    if (m->widen_slots_off) {   // the wider screen's replacement values for a module without a state page (Super Mario Bros. Wonder's sdk): written with the state page's slots
+        if (m->widen_slots_off + 0x18 > m->size) die("%s: widen slot block out of range", m->name);
+        g_widen_slots = m->base + m->widen_slots_off;
+    }
 }
 
 static void register_gates(module_t *m, const char *dir) {

@@ -37,22 +37,27 @@ public func dmGameMenu() -> UnsafeMutableRawPointer {
 }
 
 private func gameMenuItems() -> [UIMenuElement] {
-    let names = ["2D", "3D", GameMenuText.tap.text]
-    let layouts = (0..<3).filter { dm_pad_layout_offered(Int32($0)) }.map { l in
+    let names = ["2D", "3D", GameMenuText.tap.text, "自定义"]
+    let layouts = (0..<4).filter { dm_pad_layout_offered(Int32($0)) }.map { l in
         UIAction(title: names[l], state: dm_pad_layout() == l ? .on : .off) { _ in dm_pad_layout_set(Int32(l)) }
     }
     let layout = UIMenu(title: GameMenuText.controllerLayout.text, options: .singleSelection, children: layouts)   // a choice's value shows in its submenu: a subtitle would make each row two lines
+    // The button layout editor and the two pad preferences it also holds, for a quick change without opening it
+    let editor = UIAction(title: "按钮布局", image: UIImage(systemName: "slider.horizontal.3")) { _ in dm_pad_editor_open() }
+    let swap = UIAction(title: "A/B 交换", state: dm_pad_swap_ab() ? .on : .off) { _ in dm_pad_swap_ab_set(!dm_pad_swap_ab()) }
+    let floating = UIAction(title: "摇杆浮动", state: dm_pad_stick_float() ? .on : .off) { _ in dm_pad_stick_float_set(!dm_pad_stick_float()) }
+    let padItems: [UIMenuElement] = [layout, editor, swap, floating]
     var items: [UIMenuElement] = []
     var placed = false
     if let m = gameMenuModel {
         for section in m.sections {
-            var rows: [UIMenuElement] = section == "控制" ? [layout] : []
+            var rows: [UIMenuElement] = section == "控制" ? padItems : []
             if section == "控制" { placed = true }
             for s in m.rows(in: section) where (s.kind == "choice" || s.kind == "toggle") && dm_setting_live(s.env, nil) { rows.append(gameMenuRow(m, s)) }
             if !rows.isEmpty { items.append(UIMenu(options: .displayInline, children: rows)) }
         }
     }
-    if !placed { items.insert(UIMenu(options: .displayInline, children: [layout]), at: 0) }
+    if !placed { items.insert(UIMenu(options: .displayInline, children: padItems), at: 0) }
     return items
 }
 

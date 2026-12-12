@@ -60,6 +60,7 @@ Every patch bound tighter than it could be: the open gaps, then the blocked, kep
 | `build` → `game` | 60 fps frame step (112 sites) | frame rate | kept: 1.0.1 (2019) is the last update; a function match would serve no other build of this game | checked: nso_fnmap of its 112 sites into those four mains (2026-11-09) | 1 | [ASTRAL CHAIN](../../dm/games/01007300020FA000/README.md) | the game's own clock and timers (a community 60 fps mod on the host's frame step). PlatinumGames' other games do not share them: none of its 15 functions has an exact match in Bayonetta, Bayonetta 2, Bayonetta 3 or NieR:Automata |
 | `build` → `game` | 60 fps frame step and render scale (ksys::VFR) | frame rate | kept: 44 sites in 34 functions to fingerprint for an update that may not come (1.9.0, the Switch 2 Edition release); convert when a new build appears | checked: nso_fnmap of its 44 sites into those 13 mains (2026-11-09) | 1 | [The Legend of Zelda: Breath of the Wild](../../dm/games/01007EF00011E000/README.md) | the game's own frame code; the frame-step state page is general. No engine sibling shares it: none of its 34 functions has an exact match in Tears of the Kingdom, SMO, MK8D, ACNH, Splatoon 2 / 3, Kirby, Mario Party, Ocarina, Smash, Metroid Dread or Origami King (only the widescreen stubs' sead::PerspectiveProjection functions recur) |
 | `build` → `game` | Hagi coroutine stack region 1 GB → 64 MB | memory | kept: 1.1.4 is the last update; a match over Hagi would serve no other build of this game | checked: the final build 1.1.4 (the only one the profile packs), 2026-11-04 | 1 | [Super Mario 3D All-Stars: Super Mario Sunshine](../../dm/games/010049900F546002/README.md) | a size inside Hagi's own code: nothing the host sees tells a 1 GB reservation it can shrink from one it cannot |
+| `build` → `game` | render scale, the wider screen shape and the launcher cheat stubs (render pass size and caps, entry/framework/layout sizes, layout design size, projection aspect, ortho frustum field of view, cheat sites; sdk display sizes) | frame rate | kept: convert to function-matched cuts when a new build appears; 1.2.1 is the current build | judgement | 1 | [Super Mario Bros. Wonder](../../dm/games/010015100B514000/README.md) | the game's own render and layout code in this build; the wider screen shape's state-page slots are general. EPD's engine siblings share the layout library's shape but not these sites |
 
 ## Summary
 
@@ -94,6 +95,7 @@ Every patch bound tighter than it could be: the open gaps, then the blocked, kep
 | [South Park: The Fractured But Whole](#south-park-the-fractured-but-whole) | 0 | 0 | 0 | 1 | 0 | `game` → `engine` |
 | [South Park: The Stick of Truth](#south-park-the-stick-of-truth) | 0 | 0 | 0 | 1 | 0 | `game` |
 | [Super Mario 3D All-Stars: Super Mario Sunshine](#super-mario-3d-all-stars-super-mario-sunshine) | 2 | 0 | 0 | 0 | 0 | `build` → `game` |
+| [Super Mario Bros. Wonder](#super-mario-bros-wonder) | 0 | 0 | 94 | 0 | 0 | `build` → `game` |
 | [Super Smash Bros. Ultimate](#super-smash-bros-ultimate) | 11 | 0 | 0 | 1 | 0 | `game` |
 | [Taiko Risshiden V DX](#taiko-risshiden-v-dx) | 1 | 0 | 0 | 2 | 0 | `game` |
 | [Teenage Mutant Ninja Turtles: Shredder's Revenge](#teenage-mutant-ninja-turtles-shredders-revenge) | 0 | 0 | 0 | 1 | 0 | `game` |
@@ -557,6 +559,116 @@ Every patch bound tighter than it could be: the open gaps, then the blocked, kep
   - cut `+0x151214`: coroutine stack region size: orr w2,wzr,#0x40000000 → mov w2,#0x4000000 (1 GB → 64 MB)
   - cut `+0x151398`: coroutine stack region size, the other start path: 1 GB → 64 MB
 
+### Super Mario Bros. Wonder
+
+[Super Mario Bros. Wonder](../../dm/games/010015100B514000/README.md), `010015100B514000`, [patches.py](../../dm/games/010015100B514000/patches.py).
+
+- **`build` → `game`**, frame rate, kept: convert to function-matched cuts when a new build appears; 1.2.1 is the current build, judgement: render scale, the wider screen shape and the launcher cheat stubs (render pass size and caps, entry/framework/layout sizes, layout design size, projection aspect, ortho frustum field of view, cheat sites; sdk display sizes). The game's own render and layout code in this build; the wider screen shape's state-page slots are general. EPD's engine siblings share the layout library's shape but not these sites
+
+- **1.2.1 `main`** `ff773e90…` ([patches.py:248](../../dm/games/010015100B514000/patches.py#L248))
+  <details><summary>81 frame-step sites</summary>
+
+  - frame step `+0x7160c`: size cap: the width takes the wider screen's factor
+  - frame step `+0x71654`: layout design size: the width takes the wider screen's factor
+  - frame step `+0x72878`: layout design size: the width takes the wider screen's factor
+  - frame step `+0x72a68`: layout design size: the width takes the wider screen's factor
+  - frame step `+0xa7cb0`: layout design size: the width takes the wider screen's factor
+  - frame step `+0x106a68`: layout half size 640.0 → the wider screen's
+  - frame step `+0x106a80`: layout half size 960.0 → the wider screen's
+  - frame step `+0x12affc`: layout design size: the width takes the wider screen's factor
+  - frame step `+0x1c5398`: size 1280.0 → the handheld width
+  - frame step `+0x1c5514`: size 1280.0 → the handheld width
+  - frame step `+0x2e2b30`: ortho frustum vertical extent: the wide shape's field of view (DM_WIDE_FOV)
+  - frame step `+0x2e2b48`: ortho frustum aspect constant: 16:9 takes the wider screen's ratio
+  - frame step `+0x3164f0`: layout half size 640.0 → the wider screen's
+  - frame step `+0x3aadf4`: size 1280 → the handheld width
+  - frame step `+0x3aadf8`: size pair 1280.0 → the handheld width
+  - frame step `+0x3c0184`: sead projection pair: a 16:9 aspect takes the wider screen's ratio
+  - frame step `+0x41e828`: size 1280 → the handheld width
+  - frame step `+0x48b0b4`: layout half size 640.0 → the wider screen's
+  - frame step `+0x48b0c4`: layout half size 960.0 → the wider screen's
+  - frame step `+0x48c540`: layout half size 640.0 → the wider screen's
+  - frame step `+0x48c550`: layout half size 960.0 → the wider screen's
+  - frame step `+0x495cb4`: cheat (launcher switch 1): the coin count loads as 99, not from the save data
+  - frame step `+0x495cb8`: cheat (launcher switch 4): the purple coin count loads as 2457, capped to 999 after it
+  - frame step `+0x495ffc`: cheat (launcher switch 2): lives add shifted, so the cap of 99 after it always takes
+  - frame step `+0x4e9ce0`: layout half size 640.0 → the wider screen's
+  - frame step `+0x4e9ce8`: layout half size 960.0 → the wider screen's
+  - frame step `+0x5106dc`: size 1280 → the handheld width
+  - frame step `+0x56d7d0`: size 1920 → the output width
+  - frame step `+0x5b7f04`: window size at the entry: 1920x1080 → the host's width
+  - frame step `+0x5b7fe8`: the entry's (1280.0, 720.0) pair for the window creation → the handheld width
+  - frame step `+0x6584e8`: framework output size 1920x1080 → the output width
+  - frame step `+0x658504`: framework handheld size 1280x720 → the handheld width
+  - frame step `+0x69b190`: framework output size 1920x1080 → the output width
+  - frame step `+0x69b19c`: framework handheld size 1280x720 → the handheld width
+  - frame step `+0x69b634`: render descriptor default sizes 1280x720 → the handheld width
+  - frame step `+0x6aa778`: size pair 1280.0 → the handheld width
+  - frame step `+0x6aa90c`: aspect from a size pair: 16:9 takes the wider screen's ratio
+  - frame step `+0x6ab628`: aspect from a size pair: 16:9 takes the wider screen's ratio
+  - frame step `+0x6ab7a8`: size 1280 → the handheld width
+  - frame step `+0x6afa80`: size 640 → the wider screen's
+  - frame step `+0x6afb44`: size 640 → the wider screen's
+  - frame step `+0x6dfafc`: cheat (launcher switch 3): the sparkle timer keeps the call's result, so taking damage triggers sparkle mode
+  - frame step `+0x6febac`: size 1280.0 → the handheld width
+  - frame step `+0x76c1a8`: size 640 → the wider screen's
+  - frame step `+0x771900`: render pass width cap: twice the output width (supersampling headroom)
+  - frame step `+0x771910`: render pass height cap 2160: twice 1080 (supersampling headroom)
+  - frame step `+0x771974`: render pass size: the host render scale (dynamic floor 0.7, supersampling to 2x), else the game's dynamic resolution or the full output (DM_RENDER_SCALE / DM_DYNAMIC_RESOLUTION)
+  - frame step `+0x781fbc`: aspect from a size pair: 16:9 takes the wider screen's ratio
+  - frame step `+0x90d0b8`: size pair 1920.0 → the output width
+  - frame step `+0x90d5b8`: size pair 1280.0 → the handheld width
+  - frame step `+0x10a5134`: layout design size: the width takes the wider screen's factor
+  - frame step `+0x125bd1c`: fixed-point aspect 16:9 → the screen's
+  - frame step `+0x155bfdc`: size pair 960.0 → the wider screen's
+  - frame step `+0x155c22c`: size pair 960.0 → the wider screen's
+  - frame step `+0x155c37c`: size pair 960.0 → the wider screen's
+  - frame step `+0x155c4cc`: size pair 960.0 → the wider screen's
+  - frame step `+0x172f9e4`: PerspectiveProjection aspect load: a 16:9 view takes the wider screen's ratio
+  - frame step `+0x172f9ec`: PerspectiveProjection aspect store: a 16:9 view takes the wider screen's ratio
+  - frame step `+0x172fae0`: PerspectiveProjection aspect store: a 16:9 view takes the wider screen's ratio
+  - frame step `+0x1973b28`: aspect from a size pair: 16:9 takes the wider screen's ratio
+  - frame step `+0x1b6d768`: PerspectiveProjection aspect load: a 16:9 view takes the wider screen's ratio
+  - frame step `+0x1b6d770`: PerspectiveProjection aspect store: a 16:9 view takes the wider screen's ratio
+  - frame step `+0x1bbb418`: layout half size 640.0 → the wider screen's
+  - frame step `+0x1bbb49c`: layout half size 640.0 → the wider screen's
+  - frame step `+0x1c9ac5c`: size 1280.0 → the handheld width
+  - frame step `+0x1c9ac88`: layout half size 640.0 → the wider screen's
+  - frame step `+0x1d67d4c`: size 1920.0 → the output width
+  - frame step `+0x1dd7c68`: aspect from a size pair: 16:9 takes the wider screen's ratio
+  - frame step `+0x1e15804`: aspect from a size pair: 16:9 takes the wider screen's ratio
+  - frame step `+0x1e159c4`: aspect from a size pair: 16:9 takes the wider screen's ratio
+  - frame step `+0x1e314d0`: aspect from a size pair: 16:9 takes the wider screen's ratio
+  - frame step `+0x1e83ca4`: aspect from a size pair: 16:9 takes the wider screen's ratio
+  - frame step `+0x1e94e64`: size 1280 → the handheld width
+  - frame step `+0x1edcc8c`: aspect from a size pair: 16:9 takes the wider screen's ratio
+  - frame step `+0x202070c`: fixed-point aspect 16:9 → the screen's
+  - frame step `+0x2022dbc`: fixed-point aspect 16:9 → the screen's
+  - frame step `+0x202337c`: fixed-point aspect 16:9 → the screen's
+  - frame step `+0x202343c`: fixed-point aspect 16:9 → the screen's
+  - frame step `+0x2023f04`: fixed-point aspect 16:9 → the screen's
+  - frame step `+0x2024f5c`: fixed-point aspect 16:9 → the screen's
+  - frame step `+0x208c59c`: size 1280.0 → the handheld width
+
+  </details>
+
+  - render scale stub (the launcher offers DM_RENDER_SCALE)
+  - launcher capabilities: DYNAMIC_RESOLUTION, SCREEN_ASPECT, WONDER_CHEATS
+- **1.2.1 `sdk`** `e4bd58ca…` ([patches.py:290](../../dm/games/010015100B514000/patches.py#L290))
+  - stub `+0x134c0`: display aspect: 16:9 takes the wider screen's ratio
+  - stub `+0x1af224`: display width 1280 → the handheld width
+  - stub `+0x1af874`: display width 1280 → the handheld width
+  - stub `+0x1b00e8`: display size pair 1280 → the handheld width
+  - stub `+0x399a88`: display width 1280 → the handheld width
+  - stub `+0x3b465c`: size 1024 → the wider screen's
+  - stub `+0x3cbcbc`: layout half size 640.0 → the wider screen's
+  - stub `+0x3ccd98`: display width 1280 → the handheld width
+  - stub `+0x3ccdc4`: display width 1280 → the handheld width
+  - stub `+0x3cce94`: display width 1280 → the handheld width
+  - stub `+0x3ccef8`: display width 1280 → the handheld width
+  - stub `+0x3e4740`: display size pair 1280 → the handheld width
+  - stub `+0x43fa04`: display width 1280 → the handheld width
+
 ### Super Smash Bros. Ultimate
 
 [Super Smash Bros. Ultimate](../../dm/games/01006A800016E000/README.md), `01006A800016E000`, [patches.py](../../dm/games/01006A800016E000/patches.py).
@@ -795,8 +907,8 @@ Profile keys (`game.tsv`) whose value changes what the host does, set away from 
 | `vconv_range on` | [Hyrule Warriors: Age of Calamity](../../dm/games/01002B00111A2000/README.md) | `game` → `host`, gap | the same vertices as the whole range, for less work; DM_NVN_VCONV_CHECK checks it: a default for every game after `regress.py check` on the games |
 | `fps_hold off` | [Hyrule Warriors: Age of Calamity](../../dm/games/01002B00111A2000/README.md), [Paper Mario: The Thousand-Year Door](../../dm/games/0100ECD018EBE000/README.md) | `game`, at goal | the game's pacing |
 | `perf_mode boost` | [Big Brain Academy: Brain vs. Brain](../../dm/games/0100620012D6E000/README.md), [Rhythm Heaven Groove](../../dm/games/0100D9F01D474000/README.md) | `game`, at goal | a combination a Switch 1 never reports: a choice per game |
-| `screen_aspect on` | [Animal Crossing: New Horizons](../../dm/games/01006F8002326000/README.md), [The Legend of Zelda: Breath of the Wild](../../dm/games/01007EF00011E000/README.md) | `game`, at goal | the output size is the host's, but the stubs that follow it (projections, layout panes, screen copies) are this build's code |
 | `stdalloc_cap 0x60000000` | [Persona 5 Tactica](../../dm/games/010087701B092000/README.md), [Sonic Superstars](../../dm/games/01008F701C074000/README.md) | `game`, at goal | what the regions after it need, measured by the NSP script's region check, or 1 GB from its heap check; the host's cap is the default |
+| `screen_aspect on` | [Animal Crossing: New Horizons](../../dm/games/01006F8002326000/README.md), [Super Mario Bros. Wonder](../../dm/games/010015100B514000/README.md), [The Legend of Zelda: Breath of the Wild](../../dm/games/01007EF00011E000/README.md) | `game`, at goal | the output size is the host's, but the stubs that follow it (projections, layout panes, screen copies) are this build's code |
 | `alloc_big_align on` | [13 Sentinels: Aegis Rim](../../dm/games/01003FC01670C000/README.md), [13 Sentinels: Aegis Rim (Asia)](../../dm/games/01008D7016438000/README.md), [13 Sentinels: Aegis Rim (Japan)](../../dm/games/010045C014650000/README.md), [Unicorn Overlord](../../dm/games/010069401ADB8000/README.md), [Unicorn Overlord (Asia)](../../dm/games/010054B01AD92000/README.md) | `game` → `host`, gap | the cause is a memory pool's GPU address, big-page aligned on hardware and the CPU address here: pool GPU addresses aligned as hardware does, or this alignment for every game |
 | `tex_dyn_slots on` | [CAPTAIN TSUBASA 2: WORLD FIGHTERS](../../dm/games/01009720213B0000/README.md), [FINAL FANTASY RESONANCE](../../dm/games/0100606026F12000/README.md), [FINAL FANTASY RESONANCE (Asian release)](../../dm/games/0100B8A026F14000/README.md), [Minecraft Dungeons II](../../dm/games/0100A7C01B792000/README.md), [OCTOPATH TRAVELER 0](../../dm/games/01005270232F2000/README.md) | `game` → `host`, gap | right only where the handle comes from c2's tables: the translator could prove that per shader |
 | `mem_map_limit on` | [Pokémon Legends: Z-A](../../dm/games/0100F43008C44000/README.md), [Pokémon Scarlet](../../dm/games/0100A3D008C5C000/README.md), [Pokémon Violet](../../dm/games/01008F6008C5E000/README.md), [The Legend of Zelda: Ocarina of Time](../../dm/games/0400486024DEC000/README.md), [Xenoblade Chronicles 3](../../dm/games/010074F013262000/README.md), [Xenoblade Chronicles X: Definitive Edition](../../dm/games/0100453019AA8000/README.md) | `game` → `host`, gap | Horizon's limit; off by default because Ace Attorney Investigations Collection maps a little more than its profile's 1 GB pool, which is the thing to fix |
@@ -805,4 +917,4 @@ Profile keys (`game.tsv`) whose value changes what the host does, set away from 
 | `tex_dirty_upload on` | [FINAL FANTASY TACTICS - The Ivalice Chronicles](../../dm/games/010038B015560000/README.md), [Ghost Trick: Phantom Detective](../../dm/games/010029B018432000/README.md), [Kirby Air Riders](../../dm/games/040077201BE50000/README.md), [Monster Hunter Rise](../../dm/games/0100B04011742000/README.md), [NieR:Automata The End of YoRHa Edition (010056B015FE8000)](../../dm/games/010056B015FE8000/README.md), [NieR:Automata The End of YoRHa Edition (0100B8E016F76000)](../../dm/games/0100B8E016F76000/README.md), [OCTOPATH TRAVELER](../../dm/games/010057D006492000/README.md), [Resident Evil](../../dm/games/010050F00BC1A000/README.md), [The Great Ace Attorney Chronicles](../../dm/games/010036E00FB20000/README.md), [The Legend of Zelda: Ocarina of Time](../../dm/games/0400486024DEC000/README.md), [The Legend of Zelda: Tears of the Kingdom](../../dm/games/0100F2C0115B6000/README.md), [Yoshi's Crafted World](../../dm/games/01006000040C2000/README.md) | `game` → `host`, gap | as tex_flush_upload, for pools the CPU writes without a flush |
 | `tex_flush_upload on` | [FINAL FANTASY TACTICS - The Ivalice Chronicles](../../dm/games/010038B015560000/README.md), [Ghost Trick: Phantom Detective](../../dm/games/010029B018432000/README.md), [Hyrule Warriors: Age of Calamity](../../dm/games/01002B00111A2000/README.md), [Kirby Air Riders](../../dm/games/040077201BE50000/README.md), [Monster Hunter Rise](../../dm/games/0100B04011742000/README.md), [NieR:Automata The End of YoRHa Edition (010056B015FE8000)](../../dm/games/010056B015FE8000/README.md), [NieR:Automata The End of YoRHa Edition (0100B8E016F76000)](../../dm/games/0100B8E016F76000/README.md), [OCTOPATH TRAVELER](../../dm/games/010057D006492000/README.md), [Resident Evil](../../dm/games/010050F00BC1A000/README.md), [The Great Ace Attorney Chronicles](../../dm/games/010036E00FB20000/README.md), [The Legend of Zelda: Ocarina of Time](../../dm/games/0400486024DEC000/README.md), [The Legend of Zelda: Tears of the Kingdom](../../dm/games/0100F2C0115B6000/README.md), [Yoshi's Crafted World](../../dm/games/01006000040C2000/README.md) | `game` → `host`, gap | unified memory semantics; off by default because a flushed range could cover an image a shader writes: tracking GPU writes would make it safe for every game |
 | `present_interval display` | [Assassin's Creed® Ⅲ Remastered](../../dm/games/01007F600B134000/README.md), [Borderlands: Game of the Year Edition](../../dm/games/010064800F66A000/README.md), [Diablo II: Resurrected](../../dm/games/0100726014352000/README.md), [Divinity: Original Sin 2 - Definitive Edition](../../dm/games/010027400CDC6000/README.md), [EA SPORTS FC 27](../../dm/games/0100C49025D3E000/README.md), [LEGO® Star Wars™: The Skywalker Saga](../../dm/games/010042D00D900000/README.md), [Luigi's Mansion 3](../../dm/games/0100DCA0064A6000/README.md), [Mario + Rabbids Kingdom Battle](../../dm/games/010067300059A000/README.md), [Mario + Rabbids® Sparks of Hope](../../dm/games/0100317013770000/README.md), [Monster Hunter Rise](../../dm/games/0100B04011742000/README.md), [Monster Train 2](../../dm/games/010051701FB46000/README.md), [Need For Speed™ Hot Pursuit Remastered](../../dm/games/010029B0118E8000/README.md), [NieR:Automata The End of YoRHa Edition (010056B015FE8000)](../../dm/games/010056B015FE8000/README.md), [NieR:Automata The End of YoRHa Edition (0100B8E016F76000)](../../dm/games/0100B8E016F76000/README.md), [Pokémon Brilliant Diamond](../../dm/games/0100000011D90000/README.md), [Red Dead Redemption](../../dm/games/01007820196A6000/README.md), [South Park: The Fractured But Whole](../../dm/games/01008F2005154000/README.md), [The Witcher 3: Wild Hunt — Complete Edition](../../dm/games/0100A0800E9C4000/README.md) | `game`, at goal | right only for games whose logic does not count frames |
-| `fps_target 60` | [Apollo Justice: Ace Attorney Trilogy](../../dm/games/010020D01B890000/README.md), [Assassin's Creed® Ⅲ Remastered](../../dm/games/01007F600B134000/README.md), [ASTRAL CHAIN](../../dm/games/01007300020FA000/README.md), [Bloodstained: Ritual of the Night](../../dm/games/0100BF500207C000/README.md), [Borderlands: Game of the Year Edition](../../dm/games/010064800F66A000/README.md), [BRAVELY DEFAULT Ⅱ](../../dm/games/01006DC010326000/README.md), [CAPTAIN TSUBASA 2: WORLD FIGHTERS](../../dm/games/01009720213B0000/README.md), [Divinity: Original Sin 2 - Definitive Edition](../../dm/games/010027400CDC6000/README.md), [DRAGON BALL: Sparking! ZERO](../../dm/games/010035F022078000/README.md), [DRAGON QUEST I & II HD-2D Remake](../../dm/games/0100D7C01F254000/README.md), [DRAGON QUEST III HD-2D Remake](../../dm/games/01003E601E324000/README.md), [DRAGON QUEST VII Reimagined](../../dm/games/0100A9D01C446000/README.md), [DRAGON QUEST XI S: Echoes of an Elusive Age – Definitive Edition](../../dm/games/01006C300E9F0000/README.md), [EA SPORTS FC 27](../../dm/games/0100C49025D3E000/README.md), [FINAL FANTASY RESONANCE](../../dm/games/0100606026F12000/README.md), [FINAL FANTASY RESONANCE (Asian release)](../../dm/games/0100B8A026F14000/README.md), [Fire Emblem Engage](../../dm/games/0100A6301214E000/README.md), [Fire Emblem Fortune's Weave](../../dm/games/04007EF01F8AE000/README.md), [Hollow Knight](../../dm/games/0100633007D48000/README.md), [Hollow Knight: Silksong](../../dm/games/010013C00E930000/README.md), [Hyrule Warriors: Age of Calamity](../../dm/games/01002B00111A2000/README.md), [It Takes Two](../../dm/games/010092A0172E4000/README.md), [LEGO® Star Wars™: The Skywalker Saga](../../dm/games/010042D00D900000/README.md), [Luigi's Mansion 3](../../dm/games/0100DCA0064A6000/README.md), [Mario & Luigi: Brothership](../../dm/games/01006D0017F7A000/README.md), [Mario + Rabbids Kingdom Battle](../../dm/games/010067300059A000/README.md), [Mario + Rabbids® Sparks of Hope](../../dm/games/0100317013770000/README.md), [Mario Kart World](../../dm/games/0400C3F00006E000/README.md), [Minecraft Dungeons II](../../dm/games/0100A7C01B792000/README.md), [Monster Hunter Rise](../../dm/games/0100B04011742000/README.md), [Need For Speed™ Hot Pursuit Remastered](../../dm/games/010029B0118E8000/README.md), [NieR:Automata The End of YoRHa Edition (010056B015FE8000)](../../dm/games/010056B015FE8000/README.md), [NieR:Automata The End of YoRHa Edition (0100B8E016F76000)](../../dm/games/0100B8E016F76000/README.md), [Oceanhorn 2: Knights of the Lost Realm](../../dm/games/01006CB010840000/README.md), [OCTOPATH TRAVELER](../../dm/games/010057D006492000/README.md), [OCTOPATH TRAVELER 0](../../dm/games/01005270232F2000/README.md), [OCTOPATH TRAVELER II](../../dm/games/0100A3501946E000/README.md), [Outer Wilds](../../dm/games/01003DC0144B6000/README.md), [Overcooked! All You Can Eat](../../dm/games/0100F28011892000/README.md), [Paper Mario: The Thousand-Year Door](../../dm/games/0100ECD018EBE000/README.md), [Persona 5 Tactica](../../dm/games/010087701B092000/README.md), [Pikmin 4](../../dm/games/0100B7C00933A000/README.md), [Pokémon Brilliant Diamond](../../dm/games/0100000011D90000/README.md), [Princess Peach: Showtime!](../../dm/games/01007A3009184000/README.md), [Red Dead Redemption](../../dm/games/01007820196A6000/README.md), [SHIN MEGAMI TENSEI V: Vengeance](../../dm/games/010069C01AB82000/README.md), [South Park: The Fractured But Whole](../../dm/games/01008F2005154000/README.md), [The Legend of Zelda: Breath of the Wild](../../dm/games/01007EF00011E000/README.md), [The Legend of Zelda: Ocarina of Time](../../dm/games/0400486024DEC000/README.md), [The Legend of Zelda: Tears of the Kingdom](../../dm/games/0100F2C0115B6000/README.md), [The Rogue Prince of Persia](../../dm/games/01008D9022462000/README.md), [The Witcher 3: Wild Hunt — Complete Edition](../../dm/games/0100A0800E9C4000/README.md), [TRIANGLE STRATEGY](../../dm/games/0100CC80140F8000/README.md), [TUNIC](../../dm/games/0100DA801624E000/README.md), [Xenoblade Chronicles X: Definitive Edition](../../dm/games/0100453019AA8000/README.md) | `game`, at goal | a choice per game |
+| `fps_target 60` | [Apollo Justice: Ace Attorney Trilogy](../../dm/games/010020D01B890000/README.md), [Assassin's Creed® Ⅲ Remastered](../../dm/games/01007F600B134000/README.md), [ASTRAL CHAIN](../../dm/games/01007300020FA000/README.md), [Bloodstained: Ritual of the Night](../../dm/games/0100BF500207C000/README.md), [Borderlands: Game of the Year Edition](../../dm/games/010064800F66A000/README.md), [BRAVELY DEFAULT Ⅱ](../../dm/games/01006DC010326000/README.md), [CAPTAIN TSUBASA 2: WORLD FIGHTERS](../../dm/games/01009720213B0000/README.md), [Divinity: Original Sin 2 - Definitive Edition](../../dm/games/010027400CDC6000/README.md), [DRAGON BALL: Sparking! ZERO](../../dm/games/010035F022078000/README.md), [DRAGON QUEST I & II HD-2D Remake](../../dm/games/0100D7C01F254000/README.md), [DRAGON QUEST III HD-2D Remake](../../dm/games/01003E601E324000/README.md), [DRAGON QUEST VII Reimagined](../../dm/games/0100A9D01C446000/README.md), [DRAGON QUEST XI S: Echoes of an Elusive Age – Definitive Edition](../../dm/games/01006C300E9F0000/README.md), [EA SPORTS FC 27](../../dm/games/0100C49025D3E000/README.md), [FINAL FANTASY RESONANCE](../../dm/games/0100606026F12000/README.md), [FINAL FANTASY RESONANCE (Asian release)](../../dm/games/0100B8A026F14000/README.md), [Fire Emblem Engage](../../dm/games/0100A6301214E000/README.md), [Fire Emblem Fortune's Weave](../../dm/games/04007EF01F8AE000/README.md), [Hollow Knight](../../dm/games/0100633007D48000/README.md), [Hollow Knight: Silksong](../../dm/games/010013C00E930000/README.md), [Hyrule Warriors: Age of Calamity](../../dm/games/01002B00111A2000/README.md), [It Takes Two](../../dm/games/010092A0172E4000/README.md), [LEGO® Star Wars™: The Skywalker Saga](../../dm/games/010042D00D900000/README.md), [Luigi's Mansion 3](../../dm/games/0100DCA0064A6000/README.md), [Mario & Luigi: Brothership](../../dm/games/01006D0017F7A000/README.md), [Mario + Rabbids Kingdom Battle](../../dm/games/010067300059A000/README.md), [Mario + Rabbids® Sparks of Hope](../../dm/games/0100317013770000/README.md), [Mario Kart World](../../dm/games/0400C3F00006E000/README.md), [Minecraft Dungeons II](../../dm/games/0100A7C01B792000/README.md), [Monster Hunter Rise](../../dm/games/0100B04011742000/README.md), [Need For Speed™ Hot Pursuit Remastered](../../dm/games/010029B0118E8000/README.md), [NieR:Automata The End of YoRHa Edition (010056B015FE8000)](../../dm/games/010056B015FE8000/README.md), [NieR:Automata The End of YoRHa Edition (0100B8E016F76000)](../../dm/games/0100B8E016F76000/README.md), [Oceanhorn 2: Knights of the Lost Realm](../../dm/games/01006CB010840000/README.md), [OCTOPATH TRAVELER](../../dm/games/010057D006492000/README.md), [OCTOPATH TRAVELER 0](../../dm/games/01005270232F2000/README.md), [OCTOPATH TRAVELER II](../../dm/games/0100A3501946E000/README.md), [Outer Wilds](../../dm/games/01003DC0144B6000/README.md), [Overcooked! All You Can Eat](../../dm/games/0100F28011892000/README.md), [Paper Mario: The Thousand-Year Door](../../dm/games/0100ECD018EBE000/README.md), [Persona 5 Tactica](../../dm/games/010087701B092000/README.md), [Pikmin 4](../../dm/games/0100B7C00933A000/README.md), [Pokémon Brilliant Diamond](../../dm/games/0100000011D90000/README.md), [Princess Peach: Showtime!](../../dm/games/01007A3009184000/README.md), [Red Dead Redemption](../../dm/games/01007820196A6000/README.md), [SHIN MEGAMI TENSEI V: Vengeance](../../dm/games/010069C01AB82000/README.md), [South Park: The Fractured But Whole](../../dm/games/01008F2005154000/README.md), [Super Mario Bros. Wonder](../../dm/games/010015100B514000/README.md), [The Legend of Zelda: Breath of the Wild](../../dm/games/01007EF00011E000/README.md), [The Legend of Zelda: Ocarina of Time](../../dm/games/0400486024DEC000/README.md), [The Legend of Zelda: Tears of the Kingdom](../../dm/games/0100F2C0115B6000/README.md), [The Rogue Prince of Persia](../../dm/games/01008D9022462000/README.md), [The Witcher 3: Wild Hunt — Complete Edition](../../dm/games/0100A0800E9C4000/README.md), [TRIANGLE STRATEGY](../../dm/games/0100CC80140F8000/README.md), [TUNIC](../../dm/games/0100DA801624E000/README.md), [Xenoblade Chronicles X: Definitive Edition](../../dm/games/0100453019AA8000/README.md) | `game`, at goal | a choice per game |

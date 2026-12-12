@@ -200,6 +200,8 @@ static int boot_env(void) {
     setenv("DM_SYSTEM_DIR", [doc stringByAppendingPathComponent:@"system"].fileSystemRepresentation, 0);
     setenv("DM_GUEST_FILE_DIR", NSTemporaryDirectory().fileSystemRepresentation, 0);   // DM_GUEST_FILE (hle_svc.c) keeps the guest's memory in files there
     setenv("DM_FONT_DIR", [[res stringByAppendingPathComponent:@"dm"] stringByAppendingPathComponent:@"font"].fileSystemRepresentation, 0);   // Shared-font stand-ins (standard.ttf / nintendo_ext.ttf): iOS lacks the macOS font path
+    NSString *romfs_overlay = [[res stringByAppendingPathComponent:@"dm"] stringByAppendingPathComponent:@"romfs_overlay"];   // RomFS files the build replaces (Super Mario Bros. Wonder's widened Fade layouts): served ahead of the image (hle_fs.c)
+    if ([fm fileExistsAtPath:romfs_overlay]) setenv("DM_ROMFS_OVERLAY", romfs_overlay.fileSystemRepresentation, 0);
     aoc_locate();   // add-on content: Documents/aoc, else <App>/aoc; an empty Documents/aoc explicitly selects no DLC
     NSString *pso = [res stringByAppendingPathComponent:@"pso"];   // the pipeline archive made offline (build_ipa.sh, dm/gfx/tools/pso_offline.py): the shader pairs' bases, which the device then does not build
     if ([fm fileExistsAtPath:pso]) setenv("DM_PSO_BUNDLE", pso.fileSystemRepresentation, 0);
