@@ -28,7 +28,7 @@ DM_UPSCALER	choice	game=游戏自带,metalfx=MetalFX	game	DM_GAME_UPSCALER_N!=0	
 DM_NVN_ANISO	choice	0=游戏默认,2=2x,4=4x,8=8x,16=16x	0	platform:mac&gfxapi:nvn	游戏	纹理过滤	斜视角下地面和墙面更清晰。16x 在 Mac 上开销很小。
 DM_LANG	choice	languages	build:DM_LANG	languages>1	游戏	游戏语言		level=basic
 DM_FULLSCREEN	choice	0=窗口,1=全屏	0	platform:mac	游戏	显示模式		level=basic
-DM_PICTURE_FIT	choice	fit=适配,fill=填充	fit	always	游戏	画面	填充会裁剪游戏的 16:9 画面以铺满屏幕，边缘的血条、字幕或地图可能被切掉。不裁剪的全屏画面需要针对每个游戏打补丁。
+DM_PICTURE_FIT	choice	fit=黑边,blur=虚化填充,fill=裁剪填充	blur	always	游戏	画面填充	画面比例选「匹配屏幕」时，游戏按屏幕比例真宽屏渲染并铺满全屏，本项不生效。16:9 渲染时：黑边=两侧黑边；虚化填充=两侧用模糊放大的画面填充；裁剪填充=放大裁边铺满，边缘的血条、字幕或地图可能被切掉。
 DM_ROTATION	choice	auto=自动,landscape=横屏,portrait=竖屏	auto	platform:ios	游戏	旋转
 DM_SHOW_FPS	toggle	-	build:DM_SHOW_FPS	platform:ios	游戏	帧率计数器
 DM_TOUCH_HAPTICS	toggle	-	1	platform:ios	控制	触摸反馈

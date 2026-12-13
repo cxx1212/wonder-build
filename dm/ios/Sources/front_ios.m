@@ -19,6 +19,7 @@
 #import "CloudSaves.h"
 
 void dm_gamepad_active(void);
+void mtl_present_blur(int on);   // nvn_mtl.m: blur fill's background in the present (DM_PICTURE_FIT=blur)
 #import "DmLayout.h"
 #import "DmGameMenu.h"
 #import "DmRotation.h"
@@ -96,7 +97,7 @@ static void tv_attach(void);
 @property (nonatomic, strong) UILabel *fps;
 @property (nonatomic) BOOL launched;
 @property (nonatomic, strong) id tv;   // the TV scene accessory's registration (iOS 27)
-@property (nonatomic) BOOL fill;   // DM_PICTURE_FIT=fill: in landscape the picture covers the screen, its edges cropped (DmLayout.h dm_layout_picture)
+@property (nonatomic) DmPicMode picMode;   // DM_PICTURE_FIT: black bars, cropped cover, or blurred bars (DmLayout.h dm_layout_picture)
 @property (nonatomic) BOOL partiallyOpen;   // an iPhone Duo's hinge half open (UIHingeInteraction, iOS 27.1)
 @property (nonatomic) NSInteger hingeStatus;
 @property (nonatomic, copy) NSString *layoutLog;   // the last layout line logged
@@ -178,8 +179,10 @@ static void launcher_done(void) { [g_root startGame]; }
     }
     dm_run_state_write();   // the wide fallback's record of this run (the aspect is final here, before the host writes the state page), and its clean-exit marker cleared
     dm_rotation_set(NULL);   // the launcher's pick (Play put it in the environment), a saved one with DM_LAUNCHER=0, or an env file's
-    self.fill = dm_picture_fill(getenv("DM_PICTURE_FIT"));
-    if (self.fill) LOG("front end: picture Fill (DM_PICTURE_FIT=fill), the 16:9 picture covers the screen in landscape and its edges are cropped");
+    self.picMode = dm_picture_mode(getenv("DM_PICTURE_FIT"));
+    mtl_present_blur(self.picMode == DM_PIC_BLUR);
+    if (self.picMode == DM_PIC_FILL) LOG("front end: picture Fill (DM_PICTURE_FIT=fill), the 16:9 picture covers the screen in landscape and its edges are cropped");
+    else if (self.picMode == DM_PIC_BLUR) LOG("front end: picture blur fill (DM_PICTURE_FIT=blur), the bars show the frame blurred and darkened; a picture of the screen's shape fills the screen instead");
     self.view.clipsToBounds = YES;   // with Fill the game view is larger than the screen
     self.view.window.traitOverrides.preferredContentSizeCategory = UIContentSizeCategorySmall;   // UIKit draws the in-game menu (GameMenu.swift) in this window: it keeps one compact text size over the game, whatever the system's text size
     self.game = [[DmGameView alloc] initWithFrame:self.view.bounds];
@@ -215,10 +218,10 @@ static void launcher_done(void) { [g_root startGame]; }
     BOOL duoPortrait = b.size.height > b.size.width && (self.hingeStatus != 0 || !CGRectIsNull(division));
     UIEdgeInsets gameInsets = dm_game_safe_insets(b, self.view.safeAreaInsets, duoPortrait);
     BOOL onTV = self.game.superview != self.view;   // the TV's view lays the picture out; the phone is all pad
-    DmLayout layout = onTV ? dm_layout_pad_only(b) : dm_layout_picture(dm_layout(b, gameInsets, self.partiallyOpen, division, g_picture_aspect), b, self.fill, g_picture_aspect);
-    if (!onTV) self.game.frame = layout.game;
+    DmLayout layout = onTV ? dm_layout_pad_only(b) : dm_layout_picture(dm_layout(b, gameInsets, self.partiallyOpen, division, g_picture_aspect), b, self.picMode, g_picture_aspect);
+    if (!onTV) self.game.frame = layout.view;
     layout.topSafeOnly = duoPortrait;
-    NSString *line = [NSString stringWithFormat:@"%@, hinge %ld%s, divisions %@, picture %@, controls %@", onTV ? @"pad only (picture on the TV)" : layout.separated ? @"split" : self.fill ? @"overlay, Fill" : @"overlay",
+    NSString *line = [NSString stringWithFormat:@"%@, hinge %ld%s, divisions %@, picture %@, controls %@", onTV ? @"pad only (picture on the TV)" : layout.separated ? @"split" : self.picMode == DM_PIC_FILL ? @"overlay, Fill" : self.picMode == DM_PIC_BLUR ? @"overlay, blur fill" : @"overlay",
                       (long)self.hingeStatus, self.partiallyOpen ? " (half open)" : "", regionLog, NSStringFromCGRect(layout.game), NSStringFromCGRect(layout.controls)];
     if (![line isEqualToString:self.layoutLog]) { self.layoutLog = line; LOG("front end: layout %s", line.UTF8String); }
     self.pad.frame = b;
@@ -291,7 +294,7 @@ void dm_rotation_set(const char *value) {
 @end
 @implementation DmTVVC
 - (void)viewDidLoad { [super viewDidLoad]; self.view.backgroundColor = UIColor.blackColor; }
-- (void)viewDidLayoutSubviews { [super viewDidLayoutSubviews]; for (UIView *v in self.view.subviews) v.frame = dm_aspect_fit(self.view.bounds, g_picture_aspect); }
+- (void)viewDidLayoutSubviews { [super viewDidLayoutSubviews]; for (UIView *v in self.view.subviews) v.frame = g_root.picMode == DM_PIC_BLUR ? self.view.bounds : dm_aspect_fit(self.view.bounds, g_picture_aspect); }   // blur fill: the whole TV, the present letterboxes and blurs the bars
 @end
 static UIWindow *g_tv; static int g_tv_mode_was = -1;
 static void tv_attach(void) {
@@ -327,7 +330,7 @@ void front_picture_shape(int w, int h) {   // front.h: the views take the presen
 bool dm_setting_live(const char *env, const char *value) {
     if (!env || !g_root.game) return false;
     if (!strcmp(env, "DM_PICTURE_FIT")) {
-        if (value) { g_root.fill = dm_picture_fill(value); [g_root.view setNeedsLayout]; LOG("front end: picture %s (in-game menu)", g_root.fill ? "Fill" : "Fit"); }
+        if (value) { g_root.picMode = dm_picture_mode(value); mtl_present_blur(g_root.picMode == DM_PIC_BLUR); [g_root.view setNeedsLayout]; if (g_tv) [g_tv.rootViewController.view setNeedsLayout]; LOG("front end: picture %s (in-game menu)", g_root.picMode == DM_PIC_FILL ? "Fill" : g_root.picMode == DM_PIC_BLUR ? "blur fill" : "Fit"); }
         return true;
     }
     if (!strcmp(env, "DM_OPMODE")) {

@@ -5,7 +5,7 @@
 
 NS_ASSUME_NONNULL_BEGIN
 
-typedef struct { CGRect game, controls; BOOL separated, topSafeOnly; } DmLayout;
+typedef struct { CGRect game, controls, view; BOOL separated, topSafeOnly; } DmLayout;   // view: the game view's frame (the picture's rectangle, except blur fill's full bounds)
 
 // Rotation (DM_ROTATION, a launcher and in-game menu setting): auto, landscape or portrait. auto gives `automatic`: every orientation for the view controllers, so the app's own list
 // decides, and for the app (front_ios_app_orientations) its Info.plist list for the device: the phone's two landscapes, the iPad's four. landscape locks the two landscapes, portrait
@@ -40,7 +40,15 @@ static inline CGRect dm_aspect_fill(CGRect b, CGFloat aspect) {
     return CGRectMake(CGRectGetMidX(b) - w / 2, CGRectGetMidY(b) - h / 2, w, h);
 }
 
-static inline BOOL dm_picture_fill(const char *_Nullable value) { return value && !strcmp(value, "fill"); }   // DM_PICTURE_FIT: fit (default) or fill
+// What fills the screen around the picture (DM_PICTURE_FIT, a launcher and in-game menu setting): fit leaves black
+// bars, fill crops the picture's edges to cover, blur (the default) shows the frame blurred and darkened there (the
+// present draws it: nvn_mtl.m present blur). A picture of the screen's own shape (DM_SCREEN_ASPECT) fills every mode.
+typedef enum { DM_PIC_FIT, DM_PIC_FILL, DM_PIC_BLUR } DmPicMode;
+static inline DmPicMode dm_picture_mode(const char *_Nullable value) {
+    if (value && !strcmp(value, "fill")) return DM_PIC_FILL;
+    if (value && !strcmp(value, "fit")) return DM_PIC_FIT;
+    return DM_PIC_BLUR;   // "blur", and the setting's default
+}
 
 static inline CGRect dm_horizontal_division(CGRect b, CGRect division) {
     if (CGRectIsNull(division) || division.size.width <= division.size.height) return CGRectNull;
@@ -55,7 +63,8 @@ static inline CGRect dm_horizontal_division(CGRect b, CGRect division) {
 }
 
 static inline DmLayout dm_layout(CGRect b, UIEdgeInsets insets, BOOL partiallyOpen, CGRect division, CGFloat aspect) {
-    DmLayout l = { dm_aspect_fit(b, aspect), b, NO, NO };
+    DmLayout l = { dm_aspect_fit(b, aspect), b, CGRectZero, NO, NO };
+    l.view = l.game;
     if (CGRectIsEmpty(b)) return l;
     division = dm_horizontal_division(b, division);
     BOOL portrait = b.size.height > b.size.width;
@@ -67,17 +76,22 @@ static inline DmLayout dm_layout(CGRect b, UIEdgeInsets insets, BOOL partiallyOp
     CGRect lower = CGRectMake(CGRectGetMinX(b), CGRectGetMaxY(division), b.size.width,
                              CGRectGetMaxY(b) - CGRectGetMaxY(division));
     if (upper.size.height <= 0 || CGRectGetMaxY(safe) <= CGRectGetMinY(lower)) return l;
-    l.game = dm_aspect_fit(upper, aspect); l.controls = lower; l.separated = YES;
+    l.game = dm_aspect_fit(upper, aspect); l.view = l.game; l.controls = lower; l.separated = YES;
     return l;
 }
 
 // The picture is on a TV (front_ios.m DmTVSceneDelegate): the controls take the whole view and no touch goes to the game's touch screen (the game is docked there).
-static inline DmLayout dm_layout_pad_only(CGRect b) { return (DmLayout){ CGRectZero, b, NO, NO }; }
+static inline DmLayout dm_layout_pad_only(CGRect b) { return (DmLayout){ CGRectZero, b, CGRectZero, NO, NO }; }
 
 // Fill covers the full view only in the overlay layout (landscape). A portrait or tabletop split keeps the picture fitted in its
-// area above the controls, where cropping a small picture would cost more than the bars.
-static inline DmLayout dm_layout_picture(DmLayout l, CGRect b, BOOL fill, CGFloat aspect) {
-    if (fill && !l.separated && !CGRectIsEmpty(b)) l.game = dm_aspect_fill(b, aspect);
+// area above the controls, where cropping a small picture would cost more than the bars. Blur fill takes the full view
+// for the game view (the present letterboxes the picture inside it and blurs the bars), while the picture's rectangle
+// (game, the touch mapping's) stays the fitted one.
+static inline DmLayout dm_layout_picture(DmLayout l, CGRect b, DmPicMode mode, CGFloat aspect) {
+    if (!l.separated && !CGRectIsEmpty(b)) {
+        if (mode == DM_PIC_FILL) l.game = l.view = dm_aspect_fill(b, aspect);
+        else if (mode == DM_PIC_BLUR) l.view = b;
+    }
     return l;
 }
 

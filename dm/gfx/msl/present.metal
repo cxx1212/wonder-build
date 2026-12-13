@@ -46,7 +46,7 @@ static float4 sample_row(texture2d<float> t, sampler s, float3 px, float3 wx, fl
 // stair-step and crawl as they move (minification aliasing), and past 2:1 texels are skipped entirely. Fetches stay within
 // the crop (edge: its first and last texel centres in uv). Output alpha is forced to 1.0: Switch scan-out ignores swapchain
 // alpha, and a non-opaque CAMetalLayer (DM_MAC_COMPOSITED / mirrored fullscreen) composites against the window backing.
-fragment float4 fs(V in [[stage_in]], texture2d<float> t [[texture(0)]], sampler s [[sampler(0)]], constant Crop& c [[buffer(0)]]) {
+static float4 present_sample(V in, texture2d<float> t, sampler s, constant Crop& c) {
     float2 uv = in.uv * c.rect.zw + c.rect.xy;
     float2 size = float2(t.get_width(), t.get_height());
     float2 step = abs(float2(dfdx(uv.x), dfdy(uv.y))) * size;   // texels per pixel: uv is linear over the triangle, so the derivatives are exact
@@ -60,4 +60,12 @@ fragment float4 fs(V in [[stage_in]], texture2d<float> t [[texture(0)]], sampler
     if (wy.y > 0.0) sum += wy.y * sample_row(t, s, px, wx, py.y);
     if (wy.z > 0.0) sum += wy.z * sample_row(t, s, px, wx, py.z);
     return float4(sum.rgb, 1.0);
+}
+fragment float4 fs(V in [[stage_in]], texture2d<float> t [[texture(0)]], sampler s [[sampler(0)]], constant Crop& c [[buffer(0)]]) {
+    return present_sample(in, t, s, c);
+}
+// Blur fill (DM_PICTURE_FIT=blur): the background behind the fitted picture, the frame downsampled twice by the present
+// and drawn here covering the canvas, darkened so the sharp picture stands out (nvn_mtl.m present blur)
+fragment float4 fs_blur(V in [[stage_in]], texture2d<float> t [[texture(0)]], sampler s [[sampler(0)]], constant Crop& c [[buffer(0)]]) {
+    return float4(present_sample(in, t, s, c).rgb * 0.7, 1.0);
 }
