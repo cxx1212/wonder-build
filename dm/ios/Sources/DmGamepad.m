@@ -198,7 +198,7 @@ static UIStackView *ed_slider_row(NSString *title, UISlider *slider, UILabel *va
     UIStackView *r = [[UIStackView alloc] initWithArrangedSubviews:@[t, slider, value]];
     r.spacing = 10; r.alignment = UIStackViewAlignmentCenter; return r;
 }
-static UIStackView *ed_switch_row(NSString *title, UISwitch **out, id target, SEL a) {
+static UIStackView *ed_switch_row(NSString *title, UISwitch * __strong *out, id target, SEL a) {
     UISwitch *sw = [UISwitch new]; [sw addTarget:target action:a forControlEvents:UIControlEventValueChanged]; *out = sw;
     UIStackView *r = [[UIStackView alloc] initWithArrangedSubviews:@[ed_label(title, 13, UIFontWeightRegular), sw]];
     r.spacing = 6; r.alignment = UIStackViewAlignmentCenter; return r;
