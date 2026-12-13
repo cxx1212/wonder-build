@@ -40,14 +40,17 @@ static inline CGRect dm_aspect_fill(CGRect b, CGFloat aspect) {
     return CGRectMake(CGRectGetMidX(b) - w / 2, CGRectGetMidY(b) - h / 2, w, h);
 }
 
-// What fills the screen around the picture (DM_PICTURE_FIT, a launcher and in-game menu setting): fit leaves black
-// bars, fill crops the picture's edges to cover, blur (the default) shows the frame blurred and darkened there (the
-// present draws it: nvn_mtl.m present blur). A picture of the screen's own shape (DM_SCREEN_ASPECT) fills every mode.
-typedef enum { DM_PIC_FIT, DM_PIC_FILL, DM_PIC_BLUR } DmPicMode;
+// What fills the screen around the picture (DM_PICTURE_FIT, a launcher and in-game menu setting): joycon (the
+// default) paints the side bars neon red (left) and neon blue (right) with a black bezel strip at the seam, like a
+// Switch's Joy-Con; blur extends the picture's edges into the bars; fit leaves black bars; fill crops the picture's
+// edges to cover. The present draws joycon and blur (nvn_mtl.m present fill). A picture of the screen's own shape
+// (DM_SCREEN_ASPECT) fills every mode.
+typedef enum { DM_PIC_FIT, DM_PIC_FILL, DM_PIC_BLUR, DM_PIC_JOYCON } DmPicMode;
 static inline DmPicMode dm_picture_mode(const char *_Nullable value) {
     if (value && !strcmp(value, "fill")) return DM_PIC_FILL;
     if (value && !strcmp(value, "fit")) return DM_PIC_FIT;
-    return DM_PIC_BLUR;   // "blur", and the setting's default
+    if (value && !strcmp(value, "blur")) return DM_PIC_BLUR;
+    return DM_PIC_JOYCON;   // "joycon", and the setting's default
 }
 
 static inline CGRect dm_horizontal_division(CGRect b, CGRect division) {
@@ -90,7 +93,7 @@ static inline DmLayout dm_layout_pad_only(CGRect b) { return (DmLayout){ CGRectZ
 static inline DmLayout dm_layout_picture(DmLayout l, CGRect b, DmPicMode mode, CGFloat aspect) {
     if (!l.separated && !CGRectIsEmpty(b)) {
         if (mode == DM_PIC_FILL) l.game = l.view = dm_aspect_fill(b, aspect);
-        else if (mode == DM_PIC_BLUR) l.view = b;
+        else if (mode == DM_PIC_BLUR || mode == DM_PIC_JOYCON) l.view = b;
     }
     return l;
 }

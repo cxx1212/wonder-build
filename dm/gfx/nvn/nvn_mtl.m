@@ -22455,13 +22455,18 @@ static void present_cover(double w, double h, NSUInteger r[4], double dw, double
 // the first EDGE_DRIFT_FRAC of a bar, the soft strip takes over between EDGE_SOFT_LO and EDGE_SOFT_HI of the bar, the
 // bar darkens to EDGE_DARKEN_END at the screen's edge, at EDGE_SATURATION.
 static const float EDGE_DRIFT_PX = 6.0f, EDGE_DRIFT_FRAC = 0.35f, EDGE_SOFT_LO = 0.15f, EDGE_SOFT_HI = 0.60f, EDGE_DARKEN_END = 0.90f, EDGE_SATURATION = 1.0f;
-static _Atomic int g_blur_fill = -1;   // -1: no front end set it (the Mac): DM_PICTURE_FIT decides
-void mtl_present_blur(int on) { atomic_store(&g_blur_fill, on ? 1 : 0); }
-static int present_blur_on(void) {
+static _Atomic int g_blur_fill = -1;   // -1: no front end set it (the Mac): DM_PICTURE_FIT decides; else the fill mode: 0 none, 1 edge fill, 2 Joy-Con
+void mtl_present_fill(int mode) { atomic_store(&g_blur_fill, mode); }
+void mtl_present_blur(int on) { mtl_present_fill(on ? 1 : 0); }
+static int present_fill_mode(void) {
     int v = atomic_load(&g_blur_fill);
     if (v >= 0) return v;
-    const char *e = getenv("DM_PICTURE_FIT"); return e && !strcmp(e, "blur");
+    const char *e = getenv("DM_PICTURE_FIT");
+    if (e && !strcmp(e, "joycon")) return 2;
+    if (e && !strcmp(e, "blur")) return 1;
+    return 0;
 }
+static int present_blur_on(void) { return present_fill_mode() > 0; }
 static int present_blur_wanted(MTLViewport vp, double dw, double dh) {   // bars wider than a pixel (present_viewport fills the canvas under 1% aspect difference)
     return present_blur_on() && g_edge_pso && (vp.originX > 1 || vp.originY > 1 || vp.width < dw - 1 || vp.height < dh - 1);
 }
@@ -22478,7 +22483,7 @@ static void present_edge_uvs(float uv[40], id<MTLTexture> tex, const NSUInteger 
     b[0] = 0; b[1] = 0; b[2] = 1; b[3] = 1; b[4] = 0.5f / hw; b[5] = 0.5f / hh; b[6] = (hw - 0.5f) / hw; b[7] = (hh - 0.5f) / hh;
     e[0] = (float)vp.originX; e[1] = (float)vp.originY; e[2] = (float)vp.width; e[3] = (float)vp.height;
     e[4] = EDGE_DRIFT_PX * (float)(vp.height / 543.0); e[5] = EDGE_DRIFT_FRAC; e[6] = EDGE_SOFT_LO; e[7] = EDGE_SOFT_HI;
-    e[8] = EDGE_DARKEN_END; e[9] = EDGE_SATURATION; e[10] = 0; e[11] = 0;
+    e[8] = EDGE_DARKEN_END; e[9] = EDGE_SATURATION; e[10] = (float)present_fill_mode(); e[11] = fmaxf(3.0f * (float)(dh / 543.0), 1.0f);   // Joy-Con bezel width, scaled from the mockup's 3 px at a 543-pixel canvas height (at least a hairline)
     e[12] = (float)vp.originX; e[13] = (float)(dw - (vp.originX + vp.width)); e[14] = (float)vp.originY; e[15] = (float)(dh - (vp.originY + vp.height));
     e[16] = 0.5f / ew; e[17] = 0.5f / eh; e[18] = (ew - 0.5f) / ew; e[19] = (eh - 0.5f) / eh;
     e[20] = e[21] = e[22] = e[23] = 0;
@@ -22522,8 +22527,8 @@ static int blur_pass_m4(id<MTL4CommandBuffer> cb, id<MTLTexture> src, id<MTLText
 static int blur_prepare_m4(id<MTL4CommandBuffer> cb, id<MTLTexture> tex, const NSUInteger r[4], MTLPixelFormat pf, id<MTLBuffer> buvb, MTLViewport vp, double dw, double dh, int flipped) {
     if (!blur_scratch_ensure(&g_blur_m4, r[2], r[3], pf, 1)) return 0;
     present_edge_uvs((float *)buvb.contents, tex, r, g_blur_m4.half.width, g_blur_m4.half.height, g_blur_m4.eighth.width, g_blur_m4.eighth.height, vp, dw, dh, flipped);
-    if (!blur_pass_m4(cb, tex, g_blur_m4.half, buvb, 0) || !blur_pass_m4(cb, g_blur_m4.half, g_blur_m4.eighth, buvb, 8 * sizeof(float))) return 0;
-    static int once; if (!once++) MLOG("present: edge fill (DM_PICTURE_FIT=blur), the bars extend the picture's edges");
+    if (present_fill_mode() == 1 && (!blur_pass_m4(cb, tex, g_blur_m4.half, buvb, 0) || !blur_pass_m4(cb, g_blur_m4.half, g_blur_m4.eighth, buvb, 8 * sizeof(float)))) return 0;   // the Joy-Con fill samples no downsample
+    static int once; if (!once++) MLOG("present: %s (DM_PICTURE_FIT=%s), the bars %s", present_fill_mode() == 2 ? "Joy-Con fill" : "edge fill", present_fill_mode() == 2 ? "joycon" : "blur", present_fill_mode() == 2 ? "are neon red and blue with a black bezel" : "extend the picture's edges");
     return 1;
 }
 static void blur_pass_cl(id<MTLCommandBuffer> cb, id<MTLTexture> src, id<MTLTexture> dst, const float uv[8]) {
@@ -22541,8 +22546,10 @@ static int blur_prepare_cl(id<MTLCommandBuffer> cb, id<MTLTexture> tex, const NS
     int ok = blur_scratch_ensure(&g_blur_cl, r[2], r[3], pf, 0);
     if (ok) {
         present_edge_uvs(uv, tex, r, g_blur_cl.half.width, g_blur_cl.half.height, g_blur_cl.eighth.width, g_blur_cl.eighth.height, vp, dw, dh, flipped);
-        blur_pass_cl(cb, tex, g_blur_cl.half, uv);
-        blur_pass_cl(cb, g_blur_cl.half, g_blur_cl.eighth, uv + 8);
+        if (present_fill_mode() == 1) {   // the Joy-Con fill samples no downsample
+            blur_pass_cl(cb, tex, g_blur_cl.half, uv);
+            blur_pass_cl(cb, g_blur_cl.half, g_blur_cl.eighth, uv + 8);
+        }
     }
     pthread_mutex_unlock(&g_blur_cl_mu);
     return ok;

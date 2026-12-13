@@ -211,7 +211,8 @@ static UIStackView *ed_switch_row(NSString *title, UISwitch * __strong *out, id 
     uint64_t _faceBits, _dpadBits, _btnBits;
     NSMapTable<UITouch *, NSNumber *> *_faceOf;    // which keys each touch on the diamond currently holds
     CAShapeLayer *_key[B_N]; CATextLayer *_label[B_N];   // one layer per key
-    CAShapeLayer *_ring, *_knob;                   // the left stick (the right one is not drawn)
+    CAGradientLayer *_grad[B_N];                   // the matte skin's highlight gradient, masked to each key's path
+    CAShapeLayer *_ring, *_knob, *_ticks;          // the left stick (the right one is not drawn); the knob's tick ring
     DmMenuButton *_menu;                           // opens the in-game menu (GameMenu.swift)
     UIImpactFeedbackGenerator *_touchFeedback;       // one short feedback per touch-control press edge
     unsigned _hapticSticks;
@@ -238,10 +239,30 @@ static UIStackView *ed_switch_row(NSString *title, UISwitch * __strong *out, id 
 }
 
 static UIColor *k_idle, *k_on, *k_line, *k_ringFill, *k_text, *k_textOn;
+// The Joy-Con matte black skin (style 1): opaque near-black keys with a soft top-left highlight falling to a darker
+// base (a masked gradient over the flat fill), white letters, a soft drop shadow; the stick knob is concave with a
+// tick ring. The keys are opaque by default; the editor's opacity still applies on top.
+static NSArray *k_grad_idle, *k_grad_on;
+static CAGradientLayer *keyGradient(CALayer *parent) {
+    CAGradientLayer *g = [CAGradientLayer layer];
+    g.colors = k_grad_idle; g.locations = @[@0.0, @0.45, @1.0];
+    g.startPoint = CGPointMake(0.30, 0.0); g.endPoint = CGPointMake(0.70, 1.0);
+    CAShapeLayer *m = [CAShapeLayer layer]; m.fillColor = UIColor.blackColor.CGColor; g.mask = m;
+    [parent addSublayer:g]; return g;
+}
+static void setGradPath(CAGradientLayer *g, CGPathRef p) {
+    CGRect bb = CGPathGetBoundingBox(p);
+    g.frame = bb;
+    CAShapeLayer *m = (CAShapeLayer *)g.mask;
+    CGMutablePathRef mp = CGPathCreateMutable();
+    CGAffineTransform t = CGAffineTransformMakeTranslation(-bb.origin.x, -bb.origin.y);
+    CGPathAddPath(mp, &t, p);
+    m.frame = CGRectMake(0, 0, bb.size.width, bb.size.height); m.path = mp; CGPathRelease(mp);
+}
 static CAShapeLayer *shape(CALayer *parent) {
     CAShapeLayer *l = [CAShapeLayer layer];
     l.fillColor = k_idle.CGColor; l.strokeColor = k_line.CGColor; l.lineWidth = 1.5;
-    l.shadowColor = UIColor.blackColor.CGColor; l.shadowOpacity = 0.2; l.shadowRadius = 3; l.shadowOffset = CGSizeMake(0, 1);
+    l.shadowColor = UIColor.blackColor.CGColor; l.shadowOpacity = 0.45; l.shadowRadius = 4; l.shadowOffset = CGSizeMake(0, 2);
     [parent addSublayer:l]; return l;
 }
 static CATextLayer *label(CALayer *parent, NSString *s) {
@@ -266,20 +287,26 @@ static BOOL fullOnly(int b) { return b == B_LS || b == B_RS || b >= B_LEFT; }   
         _owner = [NSMapTable strongToStrongObjectsMapTable]; _faceOf = [NSMapTable strongToStrongObjectsMapTable];
         static dispatch_once_t once;
         dispatch_once(&once, ^{
-            // each colour carries its own low opacity instead of lowering the whole view's alpha (that would add an off-screen pass for the full-screen layer)
-            k_idle = [UIColor colorWithWhite:1 alpha:0.14]; k_on = [UIColor colorWithWhite:1 alpha:0.45]; k_line = [UIColor colorWithWhite:1 alpha:0.38];
-            k_ringFill = [UIColor colorWithWhite:1 alpha:0.06]; k_text = [UIColor colorWithWhite:1 alpha:0.6]; k_textOn = [UIColor colorWithWhite:0 alpha:0.7];
+            // the Joy-Con matte black skin: opaque near-black keys, white letters (the editor's opacity applies per layer)
+            k_idle = [UIColor colorWithWhite:0.08 alpha:1]; k_on = [UIColor colorWithWhite:0.30 alpha:1]; k_line = [UIColor colorWithWhite:0.24 alpha:1];
+            k_ringFill = [UIColor colorWithWhite:0.05 alpha:0.9]; k_text = UIColor.whiteColor; k_textOn = UIColor.whiteColor;
+            k_grad_idle = @[(id)[UIColor colorWithWhite:0.34 alpha:1].CGColor, (id)[UIColor colorWithWhite:0.11 alpha:1].CGColor, (id)[UIColor colorWithWhite:0.04 alpha:1].CGColor];
+            k_grad_on = @[(id)[UIColor colorWithWhite:0.52 alpha:1].CGColor, (id)[UIColor colorWithWhite:0.30 alpha:1].CGColor, (id)[UIColor colorWithWhite:0.16 alpha:1].CGColor];
         });
         _controls = [CALayer layer]; [self.layer addSublayer:_controls];
         _ring = shape(_controls); _ring.fillColor = k_ringFill.CGColor;
         _knob = shape(_controls);
         CAShapeLayer *in = [CAShapeLayer layer]; in.fillColor = nil; in.strokeColor = k_line.CGColor; in.lineWidth = 1.5;   // inner ring of the knob
         [_knob addSublayer:in];
-        static NSString *const names[B_N] = {@"A", @"B", @"X", @"Y", @"L3", @"R3", @"L", @"R", @"ZL", @"ZR", @"+", @"−"};
+        _ticks = [CAShapeLayer layer]; _ticks.fillColor = nil; _ticks.strokeColor = [UIColor colorWithWhite:0.55 alpha:0.8].CGColor; _ticks.lineWidth = 1.5;   // the knob's grip ticks
+        [_knob addSublayer:_ticks];
+        static NSString *const names[B_N] = {@"A", @"B", @"X", @"Y", @"L3", @"R3", @"L", @"R", @"ZL", @"ZR", @"+", @"−", @"◀", @"▲", @"▶", @"▼"};
         for (int b = 0; b < B_N; b++) {
             _key[b] = shape(_controls);
-            if (names[b]) _label[b] = label(_key[b], names[b]);   // the D-pad arms carry no label
+            _grad[b] = keyGradient(_key[b]);
+            _label[b] = label(_key[b], names[b]);   // white letters, the D-pad arms carry white arrows
         }
+        static int skin_once; if (!skin_once++) LOG("gamepad: Joy-Con matte black skin (style 1), opaque keys above the picture fill");
         _menu = [DmMenuButton buttonWithType:UIButtonTypeCustom];
         _menu.backgroundColor = k_idle; _menu.layer.borderColor = k_line.CGColor; _menu.layer.borderWidth = 1.5;
         _menu.layer.shadowColor = UIColor.blackColor.CGColor; _menu.layer.shadowOpacity = 0.2; _menu.layer.shadowRadius = 3; _menu.layer.shadowOffset = CGSizeMake(0, 1);
@@ -657,6 +684,7 @@ static CGPathRef armPath(CGPoint c, CGFloat R, CGFloat w, CGFloat in, CGFloat an
     CGPathCloseSubpath(p); return p;
 }
 static void setPath(CAShapeLayer *l, CGPathRef p) { l.path = p; l.shadowPath = p; CGPathRelease(p); }
+static void setKeyPath(CAShapeLayer *l, CAGradientLayer *g, CGPathRef p) { l.path = p; l.shadowPath = p; setGradPath(g, p); CGPathRelease(p); }
 static void placeLabel(CATextLayer *t, CGPoint c, CGFloat fs) {
     CTFontRef f = CTFontCreateUIFontForLanguage(kCTFontUIFontEmphasizedSystem, fs, NULL);
     t.font = f; t.fontSize = fs;
@@ -675,20 +703,22 @@ static void placeLabel(CATextLayer *t, CGPoint c, CGFloat fs) {
         _label[b].contentsScale = scale; [_label[b] setNeedsDisplay];
     }
     _controls.frame = self.layer.bounds;
-    for (int b = B_A; b <= B_Y; b++) { CGPoint c = [self facePos:b]; setPath(_key[b], circlePath(c, [self faceRFor:b])); placeLabel(_label[b], c, clampd(20 * u * [self effScale:b], 10, 40)); }
+    for (int b = B_A; b <= B_Y; b++) { CGPoint c = [self facePos:b]; setKeyPath(_key[b], _grad[b], circlePath(c, [self faceRFor:b])); placeLabel(_label[b], c, clampd(20 * u * [self effScale:b], 10, 40)); }
     for (int i = 0; i < (int)(sizeof k_btns / sizeof *k_btns); i++) { int b = k_btns[i];
         if (isDrop(b)) {
             BOOL right = b == B_ZR || b == B_R; CGPoint c = [self dropCenter:b];
-            setPath(_key[b], dropPath(c, [self dropR:b], right ? -M_PI_4 : -3 * M_PI_4, 4 * u)); placeLabel(_label[b], c, clampd(16 * u * [self effScale:b], 9, 36));   // tip toward the near top corner
+            setKeyPath(_key[b], _grad[b], dropPath(c, [self dropR:b], right ? -M_PI_4 : -3 * M_PI_4, 4 * u)); placeLabel(_label[b], c, clampd(16 * u * [self effScale:b], 9, 36));   // tip toward the near top corner
         } else if (isClick(b)) {
-            CGPoint c = [self clickCenter:b]; setPath(_key[b], circlePath(c, [self clickRFor:b])); placeLabel(_label[b], c, clampd(13 * u * [self effScale:b], 8, 30));
+            CGPoint c = [self clickCenter:b]; setKeyPath(_key[b], _grad[b], circlePath(c, [self clickRFor:b])); placeLabel(_label[b], c, clampd(13 * u * [self effScale:b], 8, 30));
         } else {
             CGRect rc = [self pillRect:b];
-            setPath(_key[b], CGPathCreateWithRoundedRect(rc, rc.size.height / 2, rc.size.height / 2, NULL)); placeLabel(_label[b], CGPointMake(CGRectGetMidX(rc), CGRectGetMidY(rc)), clampd(18 * u * [self effScale:b], 9, 36));
+            setKeyPath(_key[b], _grad[b], CGPathCreateWithRoundedRect(rc, rc.size.height / 2, rc.size.height / 2, NULL)); placeLabel(_label[b], CGPointMake(CGRectGetMidX(rc), CGRectGetMidY(rc)), clampd(18 * u * [self effScale:b], 9, 36));
         }
     }
     static const struct { int b; CGFloat angle; } arms[] = {{B_UP, 0}, {B_RIGHT, M_PI_2}, {B_DOWN, M_PI}, {B_LEFT, -M_PI_2}};   // the same arm in 90° steps
-    for (int i = 0; i < 4; i++) setPath(_key[arms[i].b], armPath(self.dpadCenter, self.dpadR, K_ARM_W * u * [self effScale:NODE_DPAD], K_ARM_IN * u * [self effScale:NODE_DPAD], arms[i].angle, 6 * u));
+    for (int i = 0; i < 4; i++) { setKeyPath(_key[arms[i].b], _grad[arms[i].b], armPath(self.dpadCenter, self.dpadR, K_ARM_W * u * [self effScale:NODE_DPAD], K_ARM_IN * u * [self effScale:NODE_DPAD], arms[i].angle, 6 * u));
+        CGPoint dc = self.dpadCenter; CGFloat dr = self.dpadR * 0.66;   // the arm's white arrow, two thirds out
+        placeLabel(_label[arms[i].b], CGPointMake(dc.x + dr * sin(arms[i].angle), dc.y - dr * cos(arms[i].angle)), clampd(13 * u * [self effScale:NODE_DPAD], 8, 30)); }
     CGFloat mr = K_MENU_R * u; CGPoint mc = self.menuCenter;
     _menu.frame = CGRectMake(mc.x - mr, mc.y - mr, 2 * mr, 2 * mr); _menu.layer.cornerRadius = mr;
     _menu.layer.shadowPath = [UIBezierPath bezierPathWithOvalInRect:_menu.bounds].CGPath;
@@ -698,6 +728,11 @@ static void placeLabel(CATextLayer *t, CGPoint c, CGFloat fs) {
     setPath(_knob, circlePath(CGPointMake(k, k), k));
     CAShapeLayer *in = (CAShapeLayer *)_knob.sublayers.firstObject; CGPathRef ip = circlePath(CGPointMake(k, k), k * 0.62);
     in.frame = _knob.bounds; in.path = ip; CGPathRelease(ip);
+    CGMutablePathRef tp = CGPathCreateMutable();   // the knob's grip ticks: 24 short marks on its rim
+    for (int i = 0; i < 24; i++) { CGFloat an = i * 2 * M_PI / 24;
+        CGPathMoveToPoint(tp, NULL, k + cos(an) * k * 0.86, k + sin(an) * k * 0.86);
+        CGPathAddLineToPoint(tp, NULL, k + cos(an) * k * 0.96, k + sin(an) * k * 0.96); }
+    _ticks.frame = _knob.bounds; _ticks.path = tp; CGPathRelease(tp);
     [CATransaction commit];
     [self refresh];
     if (_editing) [self layoutEditorPanel];
@@ -708,6 +743,7 @@ static void placeLabel(CATextLayer *t, CGPoint c, CGFloat fs) {
     [CATransaction begin]; [CATransaction setDisableActions:YES];
     for (int b = 0; b < B_N; b++) { BOOL on = (all >> b) & 1; int node = [self nodeForButton:b]; BOOL sel = _editing && node == _selNode, ghost = _editing && [self nodeHidden:node];
         _key[b].fillColor = (on ? k_on : k_idle).CGColor; _label[b].foregroundColor = (on ? k_textOn : k_text).CGColor;
+        _grad[b].colors = on ? k_grad_on : k_grad_idle; _grad[b].opacity = ghost ? 0.25 : [self effOpacity:node];
         _key[b].strokeColor = (sel ? UIColor.systemCyanColor : k_line).CGColor; _key[b].lineWidth = sel ? 3 : 1.5;
         _key[b].lineDashPattern = ghost ? @[@4, @3] : nil;
         _key[b].opacity = ghost ? 0.25 : [self effOpacity:node]; }

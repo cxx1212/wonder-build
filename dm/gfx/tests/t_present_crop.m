@@ -273,6 +273,28 @@ int main(int argc, char **argv) { @autoreleasepool {
         }
         mtl_present_blur(0);
     }
+    {   // Joy-Con fill (DM_PICTURE_FIT=joycon): the same 4x4 red crop on a 16x8 canvas; the picture's pixels stay
+        // byte-exact, the left bar is neon red, the right neon blue, and a black bezel strip hugs the seam.
+        mtl_present_fill(2);
+        for (int m4 = 0; m4 < 2; m4++) {
+            MTLTextureDescriptor *ed=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm width:16 height:8 mipmapped:NO];
+            ed.storageMode=MTLStorageModeShared;ed.usage=MTLTextureUsageRenderTarget;
+            id<MTLTexture> dst=[g_dev newTextureWithDescriptor:ed];
+            if (m4) { id<MTL4CommandAllocator> al=[g_dev newCommandAllocator]; id<MTL4CommandBuffer> cb=[g_dev newCommandBuffer]; id<MTLSharedEvent> ev=[g_dev newSharedEvent];
+                [cb beginCommandBufferWithAllocator:al]; present_encode_m4(cb,src,dst,tl,g_present_uv[0],g_blur_uv[0],nil,nil,nil); [cb endCommandBuffer];
+                [g_q4 commit:&cb count:1]; [g_q4 signalEvent:ev value:1]; [ev waitUntilSignaledValue:1 timeoutMS:10000];
+            } else { id<MTLCommandBuffer> cb=[g_q commandBuffer]; present_encode(cb,src,dst,tl); [cb commit]; [cb waitUntilCompleted]; }
+            uint8_t out[16*8*4]; [dst getBytes:out bytesPerRow:64 fromRegion:MTLRegionMake2D(0,0,16,8) mipmapLevel:0];
+            int pic_bad=0;
+            for (int y=0;y<8;y++) for (int x=4;x<12;x++) pic_bad += memcmp(out+4*(y*16+x), colors[0], 4)!=0;
+            const uint8_t *lp=out+4*(3*16+0), *rp=out+4*(3*16+15), *bz=out+4*(3*16+3);
+            EXPECT("joycon fill: picture pixels byte-exact",0,pic_bad);
+            EXPECT("joycon fill: left bar neon red",1,lp[0]>200 && lp[1]<120 && lp[2]<120);
+            EXPECT("joycon fill: right bar neon blue",1,rp[2]>180 && rp[0]<80 && rp[1]>120);
+            EXPECT("joycon fill: black bezel at the seam",1,bz[0]<40 && bz[1]<40 && bz[2]<40);
+        }
+        mtl_present_fill(0);
+    }
 #ifndef CROP_LEGACY_HEADER
     {   // Minification: 3:2, 4:3 (2560x1440 -> 1920x1080), 2:1 (1280x720 window), 5:1 (width capped at 3:1), 1:1, lower-left origin,
         // anisotropic (X upscaled, Y minified), cropped minification (no bleed from outside the crop) and Metal 4 present

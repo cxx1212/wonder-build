@@ -69,7 +69,7 @@ fragment float4 fs(V in [[stage_in]], texture2d<float> t [[texture(0)]], sampler
 // as the frame's real edge column, its vertical detail continuous with the picture, the sample drifting a few picture
 // pixels inward over the first stretch of the bar; it then blends to a softened edge strip (the eighth-size
 // downsample, three taps along the edge) and darkens a little toward the screen's edge (nvn_mtl.m present edge fill).
-struct Edge { float4 pic; float4 par; float4 par2; float4 bars; float4 eedg; };   // pic: the picture rectangle in canvas pixels; par: drift pixels, drift fraction of the bar, soft blend start/end (bar fraction); par2: darken at the screen edge, saturation; bars: left/right/top/bottom bar widths; eedg: the eighth texture's edge texel centres
+struct Edge { float4 pic; float4 par; float4 par2; float4 bars; float4 eedg; };   // pic: the picture rectangle in canvas pixels; par: drift pixels, drift fraction of the bar, soft blend start/end (bar fraction); par2: darken at the screen edge, saturation, fill mode (1 edge fill, 2 Joy-Con), Joy-Con bezel width in canvas pixels; bars: left/right/top/bottom bar widths; eedg: the eighth texture's edge texel centres
 fragment float4 fs_edge(V in [[stage_in]], texture2d<float> t [[texture(0)]], texture2d<float> te [[texture(1)]], sampler s [[sampler(0)]], constant Crop& c [[buffer(0)]], constant Edge& e [[buffer(1)]]) {
     float2 p = in.p.xy;
     V sv; sv.p = in.p; sv.uv = (p - e.pic.xy) / e.pic.zw;
@@ -77,6 +77,17 @@ fragment float4 fs_edge(V in [[stage_in]], texture2d<float> t [[texture(0)]], te
     float2 q = abs(p - (e.pic.xy + e.pic.zw * 0.5)) - e.pic.zw * 0.5;
     float sd = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0);   // signed distance to the picture rectangle: negative inside
     if (sd <= 0.0) return float4(sharp, 1.0);
+    if (e.par2.z > 1.5) {   // Joy-Con fill (DM_PICTURE_FIT=joycon): neon red left bar, neon blue right bar, black bezel at the seam, black above/below
+        if (sd < e.par2.w) return float4(float3(0.04, 0.04, 0.05), 1.0);
+        float2 odj = max(max(e.pic.xy - p, p - (e.pic.xy + e.pic.zw)), 0.0);
+        if (odj.x < odj.y) return float4(0.0, 0.0, 0.0, 1.0);
+        float v = clamp(p.y / max(e.pic.y + e.pic.w + e.bars.w, 1.0), 0.0, 1.0);
+        float barw = max(p.x < e.pic.x ? e.bars.x : e.bars.y, 1.0);
+        float sheen = 0.94 + 0.10 * clamp(sd / barw, 0.0, 1.0);
+        float3 col = p.x < e.pic.x ? mix(float3(1.0, 0.33, 0.25), float3(0.88, 0.15, 0.11), v)
+                                   : mix(float3(0.13, 0.77, 0.94), float3(0.0, 0.59, 0.84), v);
+        return float4(col * sheen, 1.0);
+    }
     float2 od = max(max(e.pic.xy - p, p - (e.pic.xy + e.pic.zw)), 0.0);
     float barw = max(od.x > 0.0 ? (p.x < e.pic.x ? e.bars.x : e.bars.y) : (p.y < e.pic.y ? e.bars.z : e.bars.w), 1.0);
     float t01 = clamp(sd / barw, 0.0, 1.0);

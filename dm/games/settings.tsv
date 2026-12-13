@@ -28,7 +28,7 @@ DM_UPSCALER	choice	game=游戏自带,metalfx=MetalFX	game	DM_GAME_UPSCALER_N!=0	
 DM_NVN_ANISO	choice	0=游戏默认,2=2x,4=4x,8=8x,16=16x	0	platform:mac&gfxapi:nvn	游戏	纹理过滤	斜视角下地面和墙面更清晰。16x 在 Mac 上开销很小。
 DM_LANG	choice	languages	build:DM_LANG	languages>1	游戏	游戏语言		level=basic
 DM_FULLSCREEN	choice	0=窗口,1=全屏	0	platform:mac	游戏	显示模式		level=basic
-DM_PICTURE_FIT	choice	fit=黑边,blur=虚化填充,fill=裁剪填充	blur	always	游戏	画面填充	画面比例选「匹配屏幕」时，游戏按屏幕比例真宽屏渲染并铺满全屏，本项不生效。16:9 渲染时：黑边=两侧黑边；虚化填充=两侧把画面边缘自然延伸填充（主画面像素不变）；裁剪填充=放大裁边铺满，边缘的血条、字幕或地图可能被切掉。
+DM_PICTURE_FIT	choice	joycon=Joy-Con 红蓝,blur=虚化填充,fit=黑边,fill=裁剪填充	joycon	always	游戏	画面填充	画面比例选「匹配屏幕」时，游戏按屏幕比例真宽屏渲染并铺满全屏，本项不生效。16:9 渲染时：Joy-Con 红蓝=左侧霓虹红、右侧霓虹蓝填充，接缝黑色边框，像握着 Switch 手柄；虚化填充=两侧把画面边缘自然延伸填充（主画面像素不变）；黑边=两侧黑边；裁剪填充=放大裁边铺满，边缘的血条、字幕或地图可能被切掉。操作按钮始终在填充层最上层，不被遮盖。
 DM_ROTATION	choice	auto=自动,landscape=横屏,portrait=竖屏	auto	platform:ios	游戏	旋转
 DM_SHOW_FPS	toggle	-	build:DM_SHOW_FPS	platform:ios	游戏	帧率计数器
 DM_TOUCH_HAPTICS	toggle	-	1	platform:ios	控制	触摸反馈
