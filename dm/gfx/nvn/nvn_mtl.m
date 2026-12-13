@@ -3946,23 +3946,23 @@ static int wide_rt_on(void) {
 static uint32_t wide_target_w(uint32_t gw) { uint32_t sw = wide_screen_w(); return sw ? (uint32_t)llround((double)gw * sw / 1920.0) : gw; }
 static int wide_candidate(const tex_t *t) { return (t->d.width == 1920 && t->d.height == 1080) || (t->d.width == 1280 && t->d.height == 720); }
 enum { WIDE_UNDECIDED = 0, WIDE_YES = 1, WIDE_NO = 2 };
-typedef struct { uint64_t serial; uint32_t wide_w; uint8_t state, logged; } wide_ent;
-static wide_ent *g_wide; static int g_nwide, g_wide_cap;
-static pthread_mutex_t g_wide_mu = PTHREAD_MUTEX_INITIALIZER;
-static wide_ent *wide_ent_of(uint64_t serial, int make) {   // under g_wide_mu
-    for (int i = 0; i < g_nwide; i++) if (g_wide[i].serial == serial) return &g_wide[i];
+typedef struct { uint64_t serial; uint32_t wide_w; uint8_t state, logged; } wrt_ent;
+static wrt_ent *g_wrt; static int g_nwrt, g_wrt_cap;
+static pthread_mutex_t g_wrt_mu = PTHREAD_MUTEX_INITIALIZER;
+static wrt_ent *wrt_ent_of(uint64_t serial, int make) {   // under g_wrt_mu
+    for (int i = 0; i < g_nwrt; i++) if (g_wrt[i].serial == serial) return &g_wrt[i];
     if (!make) return NULL;
-    if (g_nwide == g_wide_cap) { int cap = g_wide_cap ? g_wide_cap * 2 : 64; wide_ent *nw = realloc(g_wide, (size_t)cap * sizeof *nw); if (!nw) return NULL; g_wide = nw; g_wide_cap = cap; }
-    wide_ent *e = &g_wide[g_nwide++]; memset(e, 0, sizeof *e); e->serial = serial; return e;
+    if (g_nwrt == g_wrt_cap) { int cap = g_wrt_cap ? g_wrt_cap * 2 : 64; wrt_ent *nw = realloc(g_wrt, (size_t)cap * sizeof *nw); if (!nw) return NULL; g_wrt = nw; g_wrt_cap = cap; }
+    wrt_ent *e = &g_wrt[g_nwrt++]; memset(e, 0, sizeof *e); e->serial = serial; return e;
 }
-static int wide_state(uint64_t serial) { pthread_mutex_lock(&g_wide_mu); wide_ent *e = wide_ent_of(serial, 0); int s = e ? e->state : WIDE_UNDECIDED; pthread_mutex_unlock(&g_wide_mu); return s; }
-static void wide_mark(const tex_t *t, int state) { pthread_mutex_lock(&g_wide_mu); wide_ent *e = wide_ent_of(t->serial, 1); if (e) { e->state = (uint8_t)state; e->wide_w = state == WIDE_YES ? wide_target_w(t->d.width) : 0; } pthread_mutex_unlock(&g_wide_mu); }
-static int wide_logged(uint64_t serial) { pthread_mutex_lock(&g_wide_mu); wide_ent *e = wide_ent_of(serial, 0); int s = e ? e->logged : 1; pthread_mutex_unlock(&g_wide_mu); return s; }
-static void wide_log_mark(uint64_t serial) { pthread_mutex_lock(&g_wide_mu); wide_ent *e = wide_ent_of(serial, 1); if (e) e->logged = 1; pthread_mutex_unlock(&g_wide_mu); }
+static int wide_state(uint64_t serial) { pthread_mutex_lock(&g_wrt_mu); wrt_ent *e = wrt_ent_of(serial, 0); int s = e ? e->state : WIDE_UNDECIDED; pthread_mutex_unlock(&g_wrt_mu); return s; }
+static void wide_mark(const tex_t *t, int state) { pthread_mutex_lock(&g_wrt_mu); wrt_ent *e = wrt_ent_of(t->serial, 1); if (e) { e->state = (uint8_t)state; e->wide_w = state == WIDE_YES ? wide_target_w(t->d.width) : 0; } pthread_mutex_unlock(&g_wrt_mu); }
+static int wide_logged(uint64_t serial) { pthread_mutex_lock(&g_wrt_mu); wrt_ent *e = wrt_ent_of(serial, 0); int s = e ? e->logged : 1; pthread_mutex_unlock(&g_wrt_mu); return s; }
+static void wide_log_mark(uint64_t serial) { pthread_mutex_lock(&g_wrt_mu); wrt_ent *e = wrt_ent_of(serial, 1); if (e) e->logged = 1; pthread_mutex_unlock(&g_wrt_mu); }
 // The widened storage width of a texture decided wide, else 0 (tex_desc, and the copy / clear paths that must know)
 static uint32_t wide_width_for(const tex_t *t) {
     if (!t || !t->serial) return 0;
-    pthread_mutex_lock(&g_wide_mu); wide_ent *e = wide_ent_of(t->serial, 0); uint32_t w = e && e->state == WIDE_YES ? e->wide_w : 0; pthread_mutex_unlock(&g_wide_mu);
+    pthread_mutex_lock(&g_wrt_mu); wrt_ent *e = wrt_ent_of(t->serial, 0); uint32_t w = e && e->state == WIDE_YES ? e->wide_w : 0; pthread_mutex_unlock(&g_wrt_mu);
     return w;
 }
 static MTLTextureDescriptor *tex_desc(const tex_t *t, int packaged) {
@@ -22261,7 +22261,7 @@ static int smaa_setup(void) {
     plain_compile_begin(); id<MTLLibrary> lib = host_msl_lib_source(g_dev, nil, "smaa", k_smaa_src, &e); lib = compile_done(lib, e, &e);
     if (!lib) { g_smaa_failed = 1; MLOG("[RED] SMAA: shader compile failed (%s); SMAA off", e.localizedDescription.UTF8String); return 0; }
     id<MTLFunction> vs = [lib newFunctionWithName:@"smaa_vs"];
-    struct { const char *fn; MTLPixelFormat pf; id<MTLRenderPipelineState> *slot; } jobs[2] = {{"smaa_edges", MTLPixelFormatRG8Unorm, &g_smaa_pso_edges}, {"smaa_weights", MTLPixelFormatRGBA8Unorm, &g_smaa_pso_weights}};
+    struct { const char *fn; MTLPixelFormat pf; id<MTLRenderPipelineState> __strong *slot; } jobs[2] = {{"smaa_edges", MTLPixelFormatRG8Unorm, &g_smaa_pso_edges}, {"smaa_weights", MTLPixelFormatRGBA8Unorm, &g_smaa_pso_weights}};
     for (int i = 0; i < 2; i++) { MTLRenderPipelineDescriptor *pd = [MTLRenderPipelineDescriptor new]; pd.vertexFunction = vs; pd.fragmentFunction = [lib newFunctionWithName:@(jobs[i].fn)]; pd.colorAttachments[0].pixelFormat = jobs[i].pf;
         *jobs[i].slot = dev_rps(pd, &e); if (!*jobs[i].slot) { g_smaa_failed = 1; MLOG("[RED] SMAA: %s pipeline failed (%s); SMAA off", jobs[i].fn, e.localizedDescription.UTF8String); return 0; } }
     g_smaa_lib = lib;
