@@ -1,6 +1,6 @@
 # Super Mario Bros. Wonder (010015100B514000): the rewriter's patches of this game's own builds. dm/tools/patch_nso.py loads every profile's patches.py and applies those of a module's NSO build ID;
 # CUTS, OBS and FRAME_STEP as described there ("Registered patches"). Patches of Nintendo SDK module builds are in dm/tools/sdk_patches.py; this profile's STUBS below patch its sdk build's display-size
-# constants for the wider screen (the host writes their replacement values into the stub area's slot block, named by the WIDEN_SLOTS fixup)
+# constants for the wider screen (the host writes their replacement values into a slot block in the writable page after the key page, named by the WIDEN_SLOTS fixup)
 import struct
 from nso_asm import ADRP, B
 
@@ -248,13 +248,14 @@ def frame_step(ctx):
 FRAME_STEP = {'ff773e90972d544eb79406eaa65396d5': frame_step}
 
 # The sdk build's display-size constants (nn::vi defaults: 1280x720 sizes and one aspect computation). The stubs read their
-# replacements from a slot block in this module's stub area; the host writes it (loader.c, the WIDEN_SLOTS fixup) with the same
-# values as main's state-page slots, and a slot of 0 runs the sdk's own instruction. Heights keep their instructions
+# replacements from a slot block in the writable page after the key page (ctx.widen_slots, reserved by patch_nso: the stub area
+# itself is read-only execute, and the host's write there crashed with SIGBUS); the host writes it (loader.c, the WIDEN_SLOTS
+# fixup) with the same values as main's state-page slots, and a slot of 0 runs the sdk's own instruction. Heights keep their instructions
 def sdk_widen(ctx):
     here, emit = ctx.here, ctx.emit
-    ctx.widen_slots = here()
-    for _ in range(6): emit(0)   # I1280, F640, I1024, ratio, tolerance, 16/9
-    BLOCK = ctx.widen_slots
+    BLOCK = ctx.widen_slots   # I1280, F640, I1024, ratio, tolerance, 16/9
+    assert BLOCK, 'widen slot page not reserved'
+    ctx.widen_slots_used = True
     def imm(site, orig, rel, rd, why):
         ctx.site(site, orig); ow = struct.unpack('<I', bytes.fromhex(orig))[0]
         st = Stub(ctx); st.adrp(16, BLOCK); st.w(LDRW(rd, 16, (BLOCK & 0xFFF) + rel)); st.cbz(rd, 'orig'); st.b('back')

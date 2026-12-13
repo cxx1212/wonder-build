@@ -191,6 +191,11 @@ if STUB_RULES and BUILD_ID not in PATCHES['STUBS']:
 # every other module keeps its layout
 if (BUILD_ID in PATCHES['FRAME_STEP'] or FS_MATCH) and NAME == 'main' and not FAR and PATCH_OFF < KEY_PAGE_OFF + 0x4000 + 0x1000:
     PATCH_OFF += 0x10000
+# A STUBS module without a frame step state page may take a widen slot page after the key page (ctx.widen_slots below): the same writable tail page the state page
+# uses, since the patch area is read-only execute and the host writes the slots (Super Mario Bros. Wonder's sdk, whose slot block in the stub area crashed the host's
+# write with SIGBUS). Reserve its room the same way
+if (BUILD_ID in PATCHES['STUBS'] or STUB_MATCH) and not ((BUILD_ID in PATCHES['FRAME_STEP'] or FS_MATCH) and NAME == 'main') and not FAR and PATCH_OFF < KEY_PAGE_OFF + 0x4000 + 0x1000:
+    PATCH_OFF += 0x10000
 ALIAS_APPLIED = [c for c in cuts if c[0] in ALIAS_OFFS]
 assert len(ALIAS_APPLIED) <= 32, f'too many ALIAS_CUTS ({len(ALIAS_APPLIED)} > 32)'
 for off, ob, nb, why in cuts:
@@ -1534,6 +1539,10 @@ if (BUILD_ID in FRAME_STEP or FS_MATCH) and NAME == 'main':
         # Reserve the frame state after the key page there too; stubs reach it by ADRP.
         IMAGE_SIZE = FS_STATE_OFF + 0x4000
     assert FS_STATE_OFF % 0x1000 == 0 and (FAR or FS_STATE_OFF + 0x40 <= PATCH_OFF) and not any(IMG[FS_STATE_OFF:]), 'frame step state page'
+WIDEN_SLOTS_OFF = 0
+if (BUILD_ID in PATCHES['STUBS'] or STUB_MATCH) and not FS_STATE_OFF and not FAR:
+    WIDEN_SLOTS_OFF = KEY_PAGE_OFF + 0x4000   # the writable page after the key page (the state page's place, for a module with none): the host writes the wider screen's replacement values there; the patch area is read-only execute
+    assert WIDEN_SLOTS_OFF % 0x1000 == 0 and WIDEN_SLOTS_OFF + 0x18 <= PATCH_OFF, 'widen slot page'
 # What frame step and stub code (STUBS below) may write: a site whose original bytes match and that holds no rewrite site, the cuts list (<name>.cuts.tsv) that names it, and
 # data addresses read from the original text
 def stub_site(off, orig, what):
@@ -1576,10 +1585,10 @@ if BUILD_ID in STUBS or STUB_MATCH:
                               put=lambda off, words, why: stub_put(off, words, why + (' [function match]' if STUB_MATCH else ''), 'stub'),
                               address=lambda off, lo_off=None: stub_address(off, 'stub', lo_off),
                               base=STUB_MATCH[1] if STUB_MATCH else 0, others=STUB_MATCH[2] if STUB_MATCH else {},
-                              found=STUB_MATCH[3] if STUB_MATCH else None, fps_ready=False, widen_slots=0)
+                              found=STUB_MATCH[3] if STUB_MATCH else None, fps_ready=False, widen_slots=WIDEN_SLOTS_OFF, widen_slots_used=False)
     (STUB_MATCH[0]['stub'] if STUB_MATCH else STUBS[BUILD_ID])(st)
     if st.fps_ready: NATIVE_FPS_BLOCKED = False
-    WIDEN_SLOTS = st.widen_slots   # a slot block in the stub area the host writes the wider screen's replacement values into (Super Mario Bros. Wonder's sdk display sizes)
+    WIDEN_SLOTS = st.widen_slots if st.widen_slots_used else 0   # a slot block in the writable page after the key page the host writes the wider screen's replacement values into (Super Mario Bros. Wonder's sdk display sizes)
 if NATIVE_FPS_BLOCKED: print(f'[RED] {NAME}: native frame target disabled: a required timing correction did not match')
 
 # ---- Spin waits (every module) ----
@@ -1964,7 +1973,7 @@ with open(P('fixups.tsv'), 'w') as f:
     if TWO: f.write(f'# BACK_OFF\t{BACK_OFF:#x}\n# BACK_LEN\t{BACK_LEN:#x}\n')   # the back patch area (TWO): its offset in the image, and its length, the last bytes of the file
     for k in KEY_INDEX: f.write(f'# KEY_{k}_IDX\t{KEY_INDEX[k]}\n')
     if FS_STATE_OFF: f.write(f'# FPS_STATE_OFF\t{FS_STATE_OFF:#x}\n')   # frame step state page (FRAME_STEP): the loader writes the target fps there
-    if WIDEN_SLOTS: f.write(f'# WIDEN_SLOTS\t{WIDEN_SLOTS:#x}\n')   # stub-area slot block for the wider screen's replacement values (a STUBS module without a state page): the loader writes them there
+    if WIDEN_SLOTS: f.write(f'# WIDEN_SLOTS\t{WIDEN_SLOTS:#x}\n')   # slot block in the writable page after the key page for the wider screen's replacement values (a STUBS module without a state page): the loader writes them there
     if UE_CALLS: f.write(f'# UE_MALLOC_VT\t{UE_VT:#x}\n# UE_MALLOC_SLOT\t{UE_SLOT:#x}\n')   # Unreal's FMallocBinned3 (ue_malloc.py): its vtable and the slot of its name getter, which names the slot layout
     if FPS_TARGET_PTR is not None: f.write(f'# FPS_TARGET_PTR\t{FPS_TARGET_PTR:#x}\n# FPS_TARGET_FIELD\t{FPS_TARGET_FIELD:#x}\n')   # a target frame rate the game steps by (fps_target.py)
     if FPS_TARGET_F32: f.write('# FPS_TARGET_F32\t0x1\n')

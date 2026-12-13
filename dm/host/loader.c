@@ -484,7 +484,7 @@ static const char *g_fps_mod;   // the module holding the state page (for the lo
 static float g_render_scale_max = 1.0f;   // the render-scale stub's largest scale (RENDER_SCALE in its fixups table; 1 for a stub that only lowers the game's size)
 static int g_fstep_t120;                  // the frame step stub takes ticks of 1/120 s (the FRAME_STEP_120 capability): the page's unit (+0x38) is 120, and 40 fps is taken
 static uint32_t g_cheat_stubs;            // build-time stubs for the launcher's cheat switches (the WONDER_CHEATS fixup): their switches land at state +0xc0..
-static uint8_t *g_widen_slots;            // a stub-area slot block of a module without a state page (WIDEN_SLOTS): the wider screen's replacement values land there too
+static uint8_t *g_widen_slots;            // a slot block in the writable page after the key page of a module without a state page (WIDEN_SLOTS): the wider screen's replacement values land there too
 static void install_fps_state(module_t *m) {
     if (m->fps_state_off + 0x40 > m->size || m->fps_state_off < m->key_page_off + m->key_page_size) die("%s: frame step state page out of range", m->name);
     dm_fps_state = m->base + m->fps_state_off; g_fps_mod = m->name; dm_fps_step_max = (int)m->step_max;
@@ -618,8 +618,9 @@ static void install_key_page(module_t *m) {
     for (int k = 0; k < KEY_N; k++) if (!page[m->key_idx[k]]) die("%s: key page entry %d is 0 (host key not created) -- the game would read TSD slot 0", m->name, k);
     if (mprotect(m->base + m->key_page_off, m->key_page_size, PROT_READ)) die("%s key page mprotect", m->name);
     if (m->fps_state_off) install_fps_state(m);
-    if (m->widen_slots_off) {   // the wider screen's replacement values for a module without a state page (Super Mario Bros. Wonder's sdk): written with the state page's slots
+    if (m->widen_slots_off) {   // the wider screen's replacement values for a module without a state page (Super Mario Bros. Wonder's sdk): the writable page after the key page (the patch area is read-only execute; a stub-area block crashed the write with SIGBUS), written with the state page's slots
         if (m->widen_slots_off + 0x18 > m->size) die("%s: widen slot block out of range", m->name);
+        if (m->widen_slots_off < m->key_page_off + m->key_page_size || (m->patch_off > 0 && m->widen_slots_off + 0x18 > (uint64_t)m->patch_off)) die("%s: widen slot block not in the writable page after the key page", m->name);
         g_widen_slots = m->base + m->widen_slots_off;
     }
 }

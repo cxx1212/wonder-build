@@ -159,6 +159,7 @@ static void launcher_done(void) { [g_root startGame]; }
 // The game view, the pad and the frame-rate counter are made once the launcher has set the switches they read (DM_SHOW_FPS, DM_METAL_HUD); the host's loading began at app launch (main.m)
 - (void)startGame {
     if (self.game) return;
+    LOG("front end: startGame (DM_SCREEN_ASPECT=%s)", getenv("DM_SCREEN_ASPECT") ?: "(unset)");
     dm_wide_fallback_check();   // the launcher has applied its choices by now; the fallback overrides them for this run
     if (dm_wide_fallback_active()) { setenv("DM_SCREEN_ASPECT", "0", 1); LOG("front end: wide fallback: DM_SCREEN_ASPECT forced to 0 for this run (Documents/wide_fallback.txt; re-enable widescreen in the launcher)"); }
     dm_cloud_saves_env();   // DM_SAVE_SYNC from the launcher's Cloud saves pick, before the game's first save mount reads it (CloudSaves.m, save_sync.h)
@@ -387,12 +388,12 @@ static int dm_doc_read(const char *name, char *buf, size_t cap) {   // the file'
     FILE *f = fopen(p, "r"); if (!f) return 0;
     size_t n = fread(buf, 1, cap - 1, f); fclose(f); buf[n] = 0; return 1;
 }
-static int dm_prev_log_crashed(void) {   // log.prev.txt's tail holds the crash handler's line (crash.c: "[dm] CRASH sig=")
+static int dm_prev_log_crashed(void) {   // log.prev.txt's tail holds the crash handler's line (crash.c: "[dm] CRASH sig=" at a line start; the front end's own verdict lines mention a CRASH line and must never match)
     char p[1024]; if (!dm_doc_path(p, sizeof p, "log.prev.txt")) return 0;
     FILE *f = fopen(p, "r"); if (!f) return 0;
     if (fseek(f, 0, SEEK_END) == 0) { long sz = ftell(f); fseek(f, sz > 1048576 ? sz - 1048576 : 0, SEEK_SET); }   // the last megabyte, or the whole log when it is shorter
     static char buf[1048577]; size_t n = fread(buf, 1, sizeof buf - 1, f); fclose(f); buf[n] = 0;
-    return strstr(buf, "CRASH sig=") != NULL;
+    return !strncmp(buf, "[dm] CRASH sig=", 15) || strstr(buf, "\n[dm] CRASH sig=") != NULL;
 }
 static int dm_prev_run_wide(char *aspect, size_t cap) {   // run_state.txt of the previous start: 1 when its widescreen was on
     char buf[256]; if (!dm_doc_read("run_state.txt", buf, sizeof buf)) return 0;
