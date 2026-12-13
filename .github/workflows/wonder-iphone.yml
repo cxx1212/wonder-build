@@ -20,7 +20,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: 4533591d1cc6cba9c791eb94d37c9f6f8b68e5c3
+          ref: ef1eb1d88323f6f0d64067eade0a685cf03ace63
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
