@@ -59,6 +59,20 @@ jobs:
             --out work/MarioWonder.ipa \
             --work-dir work/010015100B514000_build \
             --keep-extracted
+      - name: Fade overlay (wide-screen full-screen fades)
+        run: |
+          python3 dm/games/010015100B514000/fade_overlay.py work/010015100B514000_build/extract/v327680/RomFS.img work/romfs_overlay
+          python3 - <<'PY'
+          import os, zipfile
+          ipa = 'work/MarioWonder.ipa'
+          with zipfile.ZipFile(ipa, 'a', zipfile.ZIP_DEFLATED) as z:
+              for root, _, files in os.walk('work/romfs_overlay'):
+                  for fn in files:
+                      p = os.path.join(root, fn)
+                      arc = 'Payload/DmIOS.app/dm/romfs_overlay/' + os.path.relpath(p, 'work/romfs_overlay')
+                      z.write(p, arc)
+                      print('overlay:', arc)
+          PY
       - name: Upload IPA
         uses: actions/upload-artifact@v4
         with:
