@@ -19,7 +19,7 @@
 #import "CloudSaves.h"
 
 void dm_gamepad_active(void);
-void mtl_present_blur(int on);   // nvn_mtl.m: blur fill's background in the present (DM_PICTURE_FIT=blur)
+void mtl_present_blur(int on);   // nvn_mtl.m: edge fill in the present (DM_PICTURE_FIT=blur)
 #import "DmLayout.h"
 #import "DmGameMenu.h"
 #import "DmRotation.h"
@@ -182,7 +182,7 @@ static void launcher_done(void) { [g_root startGame]; }
     self.picMode = dm_picture_mode(getenv("DM_PICTURE_FIT"));
     mtl_present_blur(self.picMode == DM_PIC_BLUR);
     if (self.picMode == DM_PIC_FILL) LOG("front end: picture Fill (DM_PICTURE_FIT=fill), the 16:9 picture covers the screen in landscape and its edges are cropped");
-    else if (self.picMode == DM_PIC_BLUR) LOG("front end: picture blur fill (DM_PICTURE_FIT=blur), the bars show the frame blurred and darkened; a picture of the screen's shape fills the screen instead");
+    else if (self.picMode == DM_PIC_BLUR) LOG("front end: picture edge fill (DM_PICTURE_FIT=blur), the bars extend the picture's edges; a picture of the screen's shape fills the screen instead");
     self.view.clipsToBounds = YES;   // with Fill the game view is larger than the screen
     self.view.window.traitOverrides.preferredContentSizeCategory = UIContentSizeCategorySmall;   // UIKit draws the in-game menu (GameMenu.swift) in this window: it keeps one compact text size over the game, whatever the system's text size
     self.game = [[DmGameView alloc] initWithFrame:self.view.bounds];
@@ -294,7 +294,7 @@ void dm_rotation_set(const char *value) {
 @end
 @implementation DmTVVC
 - (void)viewDidLoad { [super viewDidLoad]; self.view.backgroundColor = UIColor.blackColor; }
-- (void)viewDidLayoutSubviews { [super viewDidLayoutSubviews]; for (UIView *v in self.view.subviews) v.frame = g_root.picMode == DM_PIC_BLUR ? self.view.bounds : dm_aspect_fit(self.view.bounds, g_picture_aspect); }   // blur fill: the whole TV, the present letterboxes and blurs the bars
+- (void)viewDidLayoutSubviews { [super viewDidLayoutSubviews]; for (UIView *v in self.view.subviews) v.frame = g_root.picMode == DM_PIC_BLUR ? self.view.bounds : dm_aspect_fit(self.view.bounds, g_picture_aspect); }   // edge fill: the whole TV, the present letterboxes and extends the edges into the bars
 @end
 static UIWindow *g_tv; static int g_tv_mode_was = -1;
 static void tv_attach(void) {

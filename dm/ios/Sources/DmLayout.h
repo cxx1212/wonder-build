@@ -85,7 +85,7 @@ static inline DmLayout dm_layout_pad_only(CGRect b) { return (DmLayout){ CGRectZ
 
 // Fill covers the full view only in the overlay layout (landscape). A portrait or tabletop split keeps the picture fitted in its
 // area above the controls, where cropping a small picture would cost more than the bars. Blur fill takes the full view
-// for the game view (the present letterboxes the picture inside it and blurs the bars), while the picture's rectangle
+// for the game view (the present letterboxes the picture inside it and extends its edges into the bars), while the picture's rectangle
 // (game, the touch mapping's) stays the fitted one.
 static inline DmLayout dm_layout_picture(DmLayout l, CGRect b, DmPicMode mode, CGFloat aspect) {
     if (!l.separated && !CGRectIsEmpty(b)) {

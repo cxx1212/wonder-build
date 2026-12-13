@@ -64,8 +64,31 @@ static float4 present_sample(V in, texture2d<float> t, sampler s, constant Crop&
 fragment float4 fs(V in [[stage_in]], texture2d<float> t [[texture(0)]], sampler s [[sampler(0)]], constant Crop& c [[buffer(0)]]) {
     return present_sample(in, t, s, c);
 }
-// Blur fill (DM_PICTURE_FIT=blur): the background behind the fitted picture, the frame downsampled twice by the present
-// and drawn here covering the canvas, darkened so the sharp picture stands out (nvn_mtl.m present blur)
-fragment float4 fs_blur(V in [[stage_in]], texture2d<float> t [[texture(0)]], sampler s [[sampler(0)]], constant Crop& c [[buffer(0)]]) {
-    return float4(present_sample(in, t, s, c).rgb * 0.7, 1.0);
+// Edge fill (DM_PICTURE_FIT=blur): the bars around the fitted picture extend its edges instead of black, and the
+// picture's own pixels are untouched (inside its rectangle the sharp sample stands alone). In a bar the colour starts
+// as the frame's real edge column, its vertical detail continuous with the picture, the sample drifting a few picture
+// pixels inward over the first stretch of the bar; it then blends to a softened edge strip (the eighth-size
+// downsample, three taps along the edge) and darkens a little toward the screen's edge (nvn_mtl.m present edge fill).
+struct Edge { float4 pic; float4 par; float4 par2; float4 bars; float4 eedg; };   // pic: the picture rectangle in canvas pixels; par: drift pixels, drift fraction of the bar, soft blend start/end (bar fraction); par2: darken at the screen edge, saturation; bars: left/right/top/bottom bar widths; eedg: the eighth texture's edge texel centres
+fragment float4 fs_edge(V in [[stage_in]], texture2d<float> t [[texture(0)]], texture2d<float> te [[texture(1)]], sampler s [[sampler(0)]], constant Crop& c [[buffer(0)]], constant Edge& e [[buffer(1)]]) {
+    float2 p = in.p.xy;
+    V sv; sv.p = in.p; sv.uv = (p - e.pic.xy) / e.pic.zw;
+    float3 sharp = present_sample(sv, t, s, c).rgb;
+    float2 q = abs(p - (e.pic.xy + e.pic.zw * 0.5)) - e.pic.zw * 0.5;
+    float sd = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0);   // signed distance to the picture rectangle: negative inside
+    if (sd <= 0.0) return float4(sharp, 1.0);
+    float2 od = max(max(e.pic.xy - p, p - (e.pic.xy + e.pic.zw)), 0.0);
+    float barw = max(od.x > 0.0 ? (p.x < e.pic.x ? e.bars.x : e.bars.y) : (p.y < e.pic.y ? e.bars.z : e.bars.w), 1.0);
+    float t01 = clamp(sd / barw, 0.0, 1.0);
+    float2 dir = float2(sv.uv.x < 0.0 ? 1.0 : sv.uv.x > 1.0 ? -1.0 : 0.0, sv.uv.y < 0.0 ? 1.0 : sv.uv.y > 1.0 ? -1.0 : 0.0);
+    float drift = min(sd / (e.par.y * barw), 1.0) * e.par.x;
+    V ev; ev.p = in.p; ev.uv = clamp(sv.uv, 0.0, 1.0) + dir * drift / e.pic.zw;
+    float3 edge_real = present_sample(ev, t, s, c).rgb;
+    float2 su = clamp(clamp(sv.uv, 0.0, 1.0), e.eedg.xy, e.eedg.zw);
+    float2 par = od.x >= od.y ? float2(0.0, 1.0 / te.get_height()) : float2(1.0 / te.get_width(), 0.0);
+    float3 soft = 0.5 * te.sample(s, su).rgb + 0.25 * te.sample(s, clamp(su + par, e.eedg.xy, e.eedg.zw)).rgb + 0.25 * te.sample(s, clamp(su - par, e.eedg.xy, e.eedg.zw)).rgb;
+    float3 col = mix(edge_real, soft, smoothstep(e.par.z, e.par.w, t01));
+    col *= mix(1.0, e.par2.x, t01);
+    float luma = dot(col, float3(0.299, 0.587, 0.114));
+    return float4(mix(float3(luma), col, e.par2.y), 1.0);
 }

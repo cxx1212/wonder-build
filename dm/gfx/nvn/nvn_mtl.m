@@ -167,7 +167,7 @@ static void geo_mesh_ft_change(void);   // nvn_geometry.inc
 static uint64_t g_vbuf_resolve, g_vbuf_reuse, g_vbuf_set, g_vbuf_skip, g_vbuf_copies, g_vbuf_copy_bytes;   // copies: vertex streams at addresses not 4-byte aligned (vbuf_unaligned)
 static id<MTL4ArgumentTable> g_present_args;
 static id<MTLBuffer> g_present_uv[3];
-static id<MTL4ArgumentTable> g_blur_args;   // blur fill's table and constants (3 uv sets of 8 floats: downsample, downsample, background cover)
+static id<MTL4ArgumentTable> g_blur_args;   // edge fill's table and constants (40 floats: the sharp crop, the half-whole crop, the Edge parameters)
 static id<MTLBuffer> g_blur_uv[3];
 static uint64_t g_present_alloc_fence[3];
 // Under g_pq_mu: per present allocator, the newest ticket its commit feedback reported done on the GPU. present_now resets an allocator only once this reaches the ticket that
@@ -1269,10 +1269,12 @@ static void mtl_init_once(void) {
         if (!g_present_uv[i]) MDIE("failed to create present UV buffer[%d]", i);
         res_add(g_present_uv[i]);
     }
-    g_blur_args = [g_dev newArgumentTableWithDescriptor:pad error:&ate];
-    if (!g_blur_args) MDIE("failed to create the present blur argument table: %s", ate.localizedDescription.UTF8String);
+    MTL4ArgumentTableDescriptor *ead = [MTL4ArgumentTableDescriptor new];
+    ead.maxTextureBindCount = 2; ead.maxSamplerStateBindCount = 1; ead.maxBufferBindCount = 2;
+    g_blur_args = [g_dev newArgumentTableWithDescriptor:ead error:&ate];
+    if (!g_blur_args) MDIE("failed to create the present edge argument table: %s", ate.localizedDescription.UTF8String);
     for (int i = 0; i < 3; i++) {
-        g_blur_uv[i] = [g_dev newBufferWithLength:sizeof(float) * 24 options:MTLResourceStorageModeShared];
+        g_blur_uv[i] = [g_dev newBufferWithLength:sizeof(float) * 40 options:MTLResourceStorageModeShared];
         if (!g_blur_uv[i]) MDIE("failed to create present blur UV buffer[%d]", i);
         res_add(g_blur_uv[i]);
     }
@@ -21748,7 +21750,7 @@ void mtl_exec(const uint8_t *p) {
 
 // ---------- Present: draw the swapchain texture to the CAMetalLayer; optional screenshot ----------
 static id<MTLRenderPipelineState> g_blit_pso; static MTLPixelFormat g_blit_fmt;
-static id<MTLRenderPipelineState> g_blur_pso;   // blur fill's background (fs_blur, the present shader darkened); nil when it could not be made: black bars
+static id<MTLRenderPipelineState> g_edge_pso;   // edge fill's whole-canvas draw (fs_edge); nil when it could not be made: black bars
 static id<MTLSamplerState> g_blit_samp;
 static uint64_t g_present_n;
 uint64_t mtl_present_count(void) { return g_present_n; }   // Actual present count (heat attribution DM_HEAT computes the present frame rate)
@@ -22154,9 +22156,9 @@ static void present_pipeline(MTLPixelFormat format) {
         g_blit_pso = dev_rps(pd, &e);
         if (!g_blit_pso) MDIE("present pipeline failed %s", e.localizedDescription.UTF8String);
         g_blit_fmt = format;
-        pd.fragmentFunction = [lib newFunctionWithName:@"fs_blur"];
-        g_blur_pso = dev_rps(pd, &e);
-        if (!g_blur_pso) { static int once; if (!once++) MLOG("[RED] present blur pipeline failed %s; blur fill off, black bars", e.localizedDescription.UTF8String); }
+        pd.fragmentFunction = [lib newFunctionWithName:@"fs_edge"];
+        g_edge_pso = dev_rps(pd, &e);
+        if (!g_edge_pso) { static int once; if (!once++) MLOG("[RED] present edge pipeline failed %s; edge fill off, black bars", e.localizedDescription.UTF8String); }
         MTLSamplerDescriptor *sd = [MTLSamplerDescriptor new]; sd.minFilter = sd.magFilter = MTLSamplerMinMagFilterLinear; sd.supportArgumentBuffers = YES;
         g_blit_samp = [g_dev newSamplerStateWithDescriptor:sd];
     }
@@ -22441,12 +22443,18 @@ static void present_cover(double w, double h, NSUInteger r[4], double dw, double
         r[1] += (r[3] - k) / 2; r[3] = k;
     }
 }
-// Blur fill (DM_PICTURE_FIT=blur): where the fitted picture leaves bars, they show the frame itself, downsampled twice
-// (the present shader's tent filter at 2:1, then 4:1) and drawn covering the canvas darkened (fs_blur), instead of
-// black. The front end sizes the view to the whole screen and sets the mode (mtl_present_blur); the Mac's view already
-// fills its window and the env decides. A picture that fills the canvas (a wider screen under DM_SCREEN_ASPECT) takes
-// no background: the viewport is the whole canvas and the passes are skipped. Any failure (no pipeline, no scratch
-// texture) leaves the black bars.
+// Edge fill (DM_PICTURE_FIT=blur): where the fitted picture leaves bars, they extend the picture's edges instead of
+// black, and the picture's own pixels are untouched. One whole-canvas draw (fs_edge) shows the sharp picture inside
+// its rectangle and, in the bars, the frame's real edge column drifting a few pixels inward, blending to a softened
+// edge strip from the eighth-size downsample (the present shader's tent filter at 2:1, then 4:1) and darkening a
+// little outward. The front end sizes the view to the whole screen and sets the mode (mtl_present_blur); the Mac's
+// view already fills its window and the env decides. A picture that fills the canvas (a wider screen under
+// DM_SCREEN_ASPECT) takes no fill: the viewport is the whole canvas and the passes are skipped. Any failure (no
+// pipeline, no scratch texture) leaves the black bars. The look's parameters (tunable, settled against the player's
+// mockup): the edge sample drifts EDGE_DRIFT_PX picture pixels inward (at a 543-pixel picture height, scaled) over
+// the first EDGE_DRIFT_FRAC of a bar, the soft strip takes over between EDGE_SOFT_LO and EDGE_SOFT_HI of the bar, the
+// bar darkens to EDGE_DARKEN_END at the screen's edge, at EDGE_SATURATION.
+static const float EDGE_DRIFT_PX = 6.0f, EDGE_DRIFT_FRAC = 0.35f, EDGE_SOFT_LO = 0.15f, EDGE_SOFT_HI = 0.60f, EDGE_DARKEN_END = 0.90f, EDGE_SATURATION = 1.0f;
 static _Atomic int g_blur_fill = -1;   // -1: no front end set it (the Mac): DM_PICTURE_FIT decides
 void mtl_present_blur(int on) { atomic_store(&g_blur_fill, on ? 1 : 0); }
 static int present_blur_on(void) {
@@ -22455,20 +22463,25 @@ static int present_blur_on(void) {
     const char *e = getenv("DM_PICTURE_FIT"); return e && !strcmp(e, "blur");
 }
 static int present_blur_wanted(MTLViewport vp, double dw, double dh) {   // bars wider than a pixel (present_viewport fills the canvas under 1% aspect difference)
-    return present_blur_on() && g_blur_pso && (vp.originX > 1 || vp.originY > 1 || vp.width < dw - 1 || vp.height < dh - 1);
+    return present_blur_on() && g_edge_pso && (vp.originX > 1 || vp.originY > 1 || vp.width < dw - 1 || vp.height < dh - 1);
 }
-// The three uv sets of a blur present (each 8 floats, the present shader's Crop): the picture's rectangle of tex, the
-// whole half texture, and the cover rectangle of the eighth texture for the canvas. flipped: the picture is stored
-// bottom-up (g_origin_ll); the first downsample turns it upright, so the later sets are not flipped.
-static void present_blur_uvs(float uv[24], id<MTLTexture> tex, const NSUInteger r[4], NSUInteger hw, NSUInteger hh, NSUInteger ew, NSUInteger eh, double dw, double dh, int flipped) {
-    float *a = uv, *b = uv + 8, *c = uv + 16;
+// The constants of an edge-fill present (40 floats): the picture's rectangle of tex (the present shader's Crop, the
+// first downsample's source and fs_edge's sharp crop), the whole half texture (the second downsample's source), and
+// fs_edge's Edge parameters (the picture rectangle and bar widths in canvas pixels, the look's parameters, the eighth
+// texture's edge texel centres). flipped: the picture is stored bottom-up (g_origin_ll); the first downsample turns
+// it upright, so the eighth texture is sampled upright.
+static void present_edge_uvs(float uv[40], id<MTLTexture> tex, const NSUInteger r[4], NSUInteger hw, NSUInteger hh, NSUInteger ew, NSUInteger eh, MTLViewport vp, double dw, double dh, int flipped) {
+    float *a = uv, *b = uv + 8, *e = uv + 16;
     a[0] = (float)r[0] / tex.width; a[1] = (float)r[1] / tex.height; a[2] = (float)r[2] / tex.width; a[3] = (float)r[3] / tex.height;
     a[4] = (r[0] + 0.5f) / tex.width; a[5] = (r[1] + 0.5f) / tex.height; a[6] = (r[0] + r[2] - 0.5f) / tex.width; a[7] = (r[1] + r[3] - 0.5f) / tex.height;
     if (flipped) { a[1] += a[3]; a[3] = -a[3]; }
     b[0] = 0; b[1] = 0; b[2] = 1; b[3] = 1; b[4] = 0.5f / hw; b[5] = 0.5f / hh; b[6] = (hw - 0.5f) / hw; b[7] = (hh - 0.5f) / hh;
-    NSUInteger er[4] = {0, 0, ew, eh}; present_cover((double)r[2], (double)r[3], er, dw, dh);
-    c[0] = (float)er[0] / ew; c[1] = (float)er[1] / eh; c[2] = (float)er[2] / ew; c[3] = (float)er[3] / eh;
-    c[4] = (er[0] + 0.5f) / ew; c[5] = (er[1] + 0.5f) / eh; c[6] = (er[0] + er[2] - 0.5f) / ew; c[7] = (er[1] + er[3] - 0.5f) / eh;
+    e[0] = (float)vp.originX; e[1] = (float)vp.originY; e[2] = (float)vp.width; e[3] = (float)vp.height;
+    e[4] = EDGE_DRIFT_PX * (float)(vp.height / 543.0); e[5] = EDGE_DRIFT_FRAC; e[6] = EDGE_SOFT_LO; e[7] = EDGE_SOFT_HI;
+    e[8] = EDGE_DARKEN_END; e[9] = EDGE_SATURATION; e[10] = 0; e[11] = 0;
+    e[12] = (float)vp.originX; e[13] = (float)(dw - (vp.originX + vp.width)); e[14] = (float)vp.originY; e[15] = (float)(dh - (vp.originY + vp.height));
+    e[16] = 0.5f / ew; e[17] = 0.5f / eh; e[18] = (ew - 0.5f) / ew; e[19] = (eh - 0.5f) / eh;
+    e[20] = e[21] = e[22] = e[23] = 0;
 }
 typedef struct { id<MTLTexture> half, eighth; NSUInteger w, h; MTLPixelFormat pf; } blur_scratch;
 static int blur_scratch_ensure(blur_scratch *s, NSUInteger rw, NSUInteger rh, MTLPixelFormat pf, int wait_drain) {
@@ -22482,7 +22495,7 @@ static int blur_scratch_ensure(blur_scratch *s, NSUInteger rw, NSUInteger rh, MT
     s->half = [g_dev newTextureWithDescriptor:td];
     td.width = ew; td.height = eh;
     s->eighth = [g_dev newTextureWithDescriptor:td];
-    if (!s->half || !s->eighth) { res_remove(s->half); res_remove(s->eighth); s->half = s->eighth = nil; static int once; if (!once++) MLOG("[RED] present blur: cannot create its scratch textures (%lux%lu format %lu); black bars", (unsigned long)hw, (unsigned long)hh, (unsigned long)pf); return 0; }
+    if (!s->half || !s->eighth) { res_remove(s->half); res_remove(s->eighth); s->half = s->eighth = nil; static int once; if (!once++) MLOG("[RED] present edge fill: cannot create its scratch textures (%lux%lu format %lu); black bars", (unsigned long)hw, (unsigned long)hh, (unsigned long)pf); return 0; }
     s->half.label = @"present blur half"; s->eighth.label = @"present blur eighth";
     res_add(s->half); res_add(s->eighth); res_commit();
     s->w = rw; s->h = rh; s->pf = pf;
@@ -22499,18 +22512,18 @@ static int blur_pass_m4(id<MTL4CommandBuffer> cb, id<MTLTexture> src, id<MTLText
     [en setArgumentTable:g_blur_args atStages:MTLRenderStageFragment];
     [g_blur_args setTexture:src.gpuResourceID atIndex:0];
     [g_blur_args setSamplerState:g_blit_samp.gpuResourceID atIndex:0];
-    at_addr(g_blur_args, buvb.gpuAddress + uvoff, 0, "present blur table slot", 1);
+    at_addr(g_blur_args, buvb.gpuAddress + uvoff, 0, "present edge table slot", 1);
     [en setViewport:(MTLViewport){0, 0, dst.width, dst.height, 0, 1}]; [en setRenderPipelineState:g_blit_pso];
     [en drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
     m4_end(en);
     return 1;
 }
-// The two downsamples into the scratch pair, ready for the background draw; 0: no blur this present (black bars)
-static int blur_prepare_m4(id<MTL4CommandBuffer> cb, id<MTLTexture> tex, const NSUInteger r[4], MTLPixelFormat pf, id<MTLBuffer> buvb, double dw, double dh, int flipped) {
+// The two downsamples into the scratch pair, ready for the edge draw; 0: no fill this present (black bars)
+static int blur_prepare_m4(id<MTL4CommandBuffer> cb, id<MTLTexture> tex, const NSUInteger r[4], MTLPixelFormat pf, id<MTLBuffer> buvb, MTLViewport vp, double dw, double dh, int flipped) {
     if (!blur_scratch_ensure(&g_blur_m4, r[2], r[3], pf, 1)) return 0;
-    present_blur_uvs((float *)buvb.contents, tex, r, g_blur_m4.half.width, g_blur_m4.half.height, g_blur_m4.eighth.width, g_blur_m4.eighth.height, dw, dh, flipped);
+    present_edge_uvs((float *)buvb.contents, tex, r, g_blur_m4.half.width, g_blur_m4.half.height, g_blur_m4.eighth.width, g_blur_m4.eighth.height, vp, dw, dh, flipped);
     if (!blur_pass_m4(cb, tex, g_blur_m4.half, buvb, 0) || !blur_pass_m4(cb, g_blur_m4.half, g_blur_m4.eighth, buvb, 8 * sizeof(float))) return 0;
-    static int once; if (!once++) MLOG("present: blur fill (DM_PICTURE_FIT=blur), the bars show the frame blurred and darkened");
+    static int once; if (!once++) MLOG("present: edge fill (DM_PICTURE_FIT=blur), the bars extend the picture's edges");
     return 1;
 }
 static void blur_pass_cl(id<MTLCommandBuffer> cb, id<MTLTexture> src, id<MTLTexture> dst, const float uv[8]) {
@@ -22523,11 +22536,11 @@ static void blur_pass_cl(id<MTLCommandBuffer> cb, id<MTLTexture> src, id<MTLText
     [en drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
     [en endEncoding];
 }
-static int blur_prepare_cl(id<MTLCommandBuffer> cb, id<MTLTexture> tex, const NSUInteger r[4], MTLPixelFormat pf, float uv[24], double dw, double dh, int flipped) {
+static int blur_prepare_cl(id<MTLCommandBuffer> cb, id<MTLTexture> tex, const NSUInteger r[4], MTLPixelFormat pf, float uv[40], MTLViewport vp, double dw, double dh, int flipped) {
     pthread_mutex_lock(&g_blur_cl_mu);
     int ok = blur_scratch_ensure(&g_blur_cl, r[2], r[3], pf, 0);
     if (ok) {
-        present_blur_uvs(uv, tex, r, g_blur_cl.half.width, g_blur_cl.half.height, g_blur_cl.eighth.width, g_blur_cl.eighth.height, dw, dh, flipped);
+        present_edge_uvs(uv, tex, r, g_blur_cl.half.width, g_blur_cl.half.height, g_blur_cl.eighth.width, g_blur_cl.eighth.height, vp, dw, dh, flipped);
         blur_pass_cl(cb, tex, g_blur_cl.half, uv);
         blur_pass_cl(cb, g_blur_cl.half, g_blur_cl.eighth, uv + 8);
     }
@@ -22568,16 +22581,18 @@ static int present_encode(id<MTLCommandBuffer> cb, id<MTLTexture> src, id<MTLTex
     id<MTLTexture> tex = present_raw_src(src); NSUInteger sr[4] = {cx, cy, cw, ch};
     { id<MTLTexture> so = smaa_encode_cl(cb, &g_smaa_classic, tex, sr);   // SMAA over the valid rectangle (DM_SMAA): the pass below draws its output whole
       if (so) { tex = so; sr[0] = sr[1] = 0; sr[2] = so.width; sr[3] = so.height; } }
-    float buv[24]; int blur = present_blur_wanted(vp, dw, dh) && blur_prepare_cl(cb, tex, sr, dst.pixelFormat, buv, dw, dh, atomic_load_explicit(&g_origin_ll, memory_order_relaxed));   // blur fill: the downsamples first, the background in the pass below
+    float buv[40]; int blur = present_blur_wanted(vp, dw, dh) && blur_prepare_cl(cb, tex, sr, dst.pixelFormat, buv, vp, dw, dh, atomic_load_explicit(&g_origin_ll, memory_order_relaxed));   // edge fill: the downsamples first, the whole-canvas draw in the pass below
     rp.colorAttachments[0].texture = dst; rp.colorAttachments[0].loadAction = full || blur ? MTLLoadActionDontCare : MTLLoadActionClear;
     rp.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 1);
     rp.colorAttachments[0].storeAction = MTLStoreActionStore;
     id<MTLRenderCommandEncoder> en = [cb renderCommandEncoderWithDescriptor:rp];
-    if (blur) {   // the blurred frame over the whole canvas, then the sharp picture in its viewport
+    if (blur) {   // one draw over the whole canvas: the sharp picture in its rectangle, its edges extended into the bars
         [en setViewport:(MTLViewport){0, 0, dw, dh, 0, 1}];
-        [en setRenderPipelineState:g_blur_pso]; [en setFragmentTexture:g_blur_cl.eighth atIndex:0]; [en setFragmentSamplerState:g_blit_samp atIndex:0];
-        [en setFragmentBytes:buv + 16 length:sizeof(float) * 8 atIndex:0];
+        [en setRenderPipelineState:g_edge_pso]; [en setFragmentTexture:tex atIndex:0]; [en setFragmentTexture:g_blur_cl.eighth atIndex:1]; [en setFragmentSamplerState:g_blit_samp atIndex:0];
+        [en setFragmentBytes:buv length:sizeof(float) * 8 atIndex:0]; [en setFragmentBytes:buv + 16 length:sizeof(float) * 24 atIndex:1];
         [en drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+        [en endEncoding];
+        return 1;
     }
     [en setViewport:vp];
     [en setRenderPipelineState:g_blit_pso]; [en setFragmentTexture:tex atIndex:0]; [en setFragmentSamplerState:g_blit_samp atIndex:0];
@@ -22896,7 +22911,7 @@ static int up_mfx_encode(NvShader *cs) {
     return 1;
 }
 // The present pass: src's valid rectangle drawn into dst (the drawable, or a screenshot's texture) as present_encode draws it, through MetalFX first where fx_encode takes it
-// (fx: the scaler state to use, nil = bilinear). uvb: the pass's crop constants (one buffer per present allocator, written by the CPU); buvb: blur fill's constants, nil = no blur (captures)
+// (fx: the scaler state to use, nil = bilinear). uvb: the pass's crop constants (one buffer per present allocator, written by the CPU); buvb: edge fill's constants, nil = no fill (captures)
 static int present_encode_m4(id<MTL4CommandBuffer> cb, id<MTLTexture> src, id<MTLTexture> dst, const int crop[4], id<MTLBuffer> uvb, id<MTLBuffer> buvb, fx_state *fx, smaa_state *sm, id<MTLBuffer> smb) {
     NSUInteger r[4]; if (!present_crop_rect(src, crop, r)) return 0;
     present_pipeline(dst.pixelFormat);
@@ -22916,7 +22931,7 @@ static int present_encode_m4(id<MTL4CommandBuffer> cb, id<MTLTexture> src, id<MT
              !direct_ok ? "DM_FX_DIRECT=0" : !full ? "the picture does not fill it" : flipped ? "the lower-left origin flips it" : "the scaler cannot write it",
              (unsigned long)dst.width, (unsigned long)dst.height, (unsigned long)dst.pixelFormat, (unsigned long)dst.usage, (unsigned long)up.width, (unsigned long)up.height); }
     if (up) { tex = up; r[0] = r[1] = 0; r[2] = up.width; r[3] = up.height; }   // the scaled picture, the viewport's size: drawn 1:1
-    int blur = buvb && present_blur_wanted(vp, dw, dh) && blur_prepare_m4(cb, tex, r, dst.pixelFormat, buvb, dw, dh, flipped);   // blur fill: the downsamples first, the background in the pass below
+    int blur = buvb && present_blur_wanted(vp, dw, dh) && blur_prepare_m4(cb, tex, r, dst.pixelFormat, buvb, vp, dw, dh, flipped);   // edge fill: the downsamples first, the whole-canvas draw in the pass below
     MTL4RenderPassDescriptor *rp = [MTL4RenderPassDescriptor new];
     rp.colorAttachments[0].texture = dst;
     rp.colorAttachments[0].loadAction = full || blur ? MTLLoadActionDontCare : MTLLoadActionClear;
@@ -22933,14 +22948,15 @@ static int present_encode_m4(id<MTL4CommandBuffer> cb, id<MTLTexture> src, id<MT
     uv[4] = (cx + 0.5f) / tw; uv[5] = (cy + 0.5f) / th; uv[6] = (cx + cw - 0.5f) / tw; uv[7] = (cy + ch - 0.5f) / th;
     if (flipped) { uv[1] += uv[3]; uv[3] = -uv[3]; }   // lower-left origin: the window image is stored bottom-up
     at_addr(g_present_args, uvb.gpuAddress, 0, "present table slot", 1);
-    if (blur) {   // the blurred frame over the whole canvas, then the sharp picture in its viewport
+    if (blur) {   // one draw over the whole canvas: the sharp picture in its rectangle, its edges extended into the bars
         [en setArgumentTable:g_blur_args atStages:MTLRenderStageFragment];
-        [g_blur_args setTexture:g_blur_m4.eighth.gpuResourceID atIndex:0];
+        [g_blur_args setTexture:tex.gpuResourceID atIndex:0]; [g_blur_args setTexture:g_blur_m4.eighth.gpuResourceID atIndex:1];
         [g_blur_args setSamplerState:g_blit_samp.gpuResourceID atIndex:0];
-        at_addr(g_blur_args, buvb.gpuAddress + 16 * sizeof(float), 0, "present blur table slot", 1);
-        [en setViewport:(MTLViewport){0, 0, dw, dh, 0, 1}]; [en setRenderPipelineState:g_blur_pso];
+        at_addr(g_blur_args, buvb.gpuAddress, 0, "present edge table slot", 1); at_addr(g_blur_args, buvb.gpuAddress + 16 * sizeof(float), 1, "present edge table slot", 1);
+        [en setViewport:(MTLViewport){0, 0, dw, dh, 0, 1}]; [en setRenderPipelineState:g_edge_pso];
         [en drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
-        [en setArgumentTable:g_present_args atStages:MTLRenderStageFragment];
+        m4_end(en);
+        return up ? PRESENT_METALFX : PRESENT_STANDARD;
     }
     [en setViewport:vp]; [en setRenderPipelineState:g_blit_pso];
     [en drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
@@ -22959,7 +22975,7 @@ static int present_offscreen_m4(id<MTLTexture> src, const int crop[4], id<MTLTex
     id<MTLBuffer> smb = [g_dev newBufferWithLength:32 options:MTLResourceStorageModeShared];
     res_add(out); res_add(uvb); res_add(smb); res_commit();
     [cb beginCommandBufferWithAllocator:al];
-    int kind = present_encode_m4(cb, raw, out, crop, uvb, nil, &fx, &sm, smb);   // no blur fill in a capture: the picture alone
+    int kind = present_encode_m4(cb, raw, out, crop, uvb, nil, &fx, &sm, smb);   // no edge fill in a capture: the picture alone
     cb_end(cb, nil);
     if (!kind) { res_remove(out); res_remove(uvb); res_remove(smb); res_remove(fx.in); res_remove(fx.out); res_remove(sm.edges); res_remove(sm.weights); res_remove(sm.out); return 0; }
     MTL4CommitOptions *options = [MTL4CommitOptions new];

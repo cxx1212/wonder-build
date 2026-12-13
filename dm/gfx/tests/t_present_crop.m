@@ -246,6 +246,33 @@ int main(int argc, char **argv) { @autoreleasepool {
     check(src,"single texel scaled up without crossing edges, 256 pixels all red",one,16,16,0);
     check(src,"non-zero x and y offset, 16 pixels byte-identical to a hand-written sub-rectangle",inset,4,4,-2);
     check(src,"aspect of the valid area kept, 128 pixels red in the middle / black on both sides",tl,16,8,4);
+    {   // Edge fill (DM_PICTURE_FIT=blur): the 4x4 red crop on a 16x8 canvas leaves 4-pixel bars; the picture's pixels
+        // stay byte-exact red, the bars extend the red edge (continuous at the seam, darkening outward, never black),
+        // and the whole frame's vertical structure (red over blue) extends sideways. Classic and Metal 4 presents.
+        mtl_present_blur(1);
+        for (int m4 = 0; m4 < 2; m4++) for (int whole = 0; whole < 2; whole++) {
+            MTLTextureDescriptor *ed=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm width:16 height:8 mipmapped:NO];
+            ed.storageMode=MTLStorageModeShared;ed.usage=MTLTextureUsageRenderTarget;
+            id<MTLTexture> dst=[g_dev newTextureWithDescriptor:ed];
+            if (m4) { id<MTL4CommandAllocator> al=[g_dev newCommandAllocator]; id<MTL4CommandBuffer> cb=[g_dev newCommandBuffer]; id<MTLSharedEvent> ev=[g_dev newSharedEvent];
+                [cb beginCommandBufferWithAllocator:al]; present_encode_m4(cb,src,dst,whole?zero:tl,g_present_uv[0],g_blur_uv[0],nil,nil,nil); [cb endCommandBuffer];
+                [g_q4 commit:&cb count:1]; [g_q4 signalEvent:ev value:1]; [ev waitUntilSignaledValue:1 timeoutMS:10000];
+            } else { id<MTLCommandBuffer> cb=[g_q commandBuffer]; present_encode(cb,src,dst,whole?zero:tl); [cb commit]; [cb waitUntilCompleted]; }
+            uint8_t out[16*8*4]; [dst getBytes:out bytesPerRow:64 fromRegion:MTLRegionMake2D(0,0,16,8) mipmapLevel:0];
+            int pic_bad=0, bar_black=0, mono_bad=0;
+            for (int y=0;y<8;y++) for (int x=4;x<12;x++) pic_bad += memcmp(out+4*(y*16+x), whole?colors[(x>=8)+2*(y>=4)]:colors[0], 4)!=0;
+            for (int y=0;y<8;y++) for (int x=0;x<16;x++) if (x<4||x>=12) { const uint8_t *p=out+4*(y*16+x); bar_black += p[0]<150 && p[1]<150 && p[2]<150; }
+            for (int x=0;x<3;x++) mono_bad += out[4*(3*16+x)] > out[4*(3*16+x+1)]+1;
+            EXPECT("edge fill: picture pixels byte-exact",0,pic_bad);
+            EXPECT("edge fill: no black bar pixels",0,bar_black);
+            EXPECT("edge fill: bar darkens monotonically outward",0,mono_bad);
+            EXPECT("edge fill: seam-adjacent bar pixel keeps the edge colour",1,out[4*(3*16+3)]>=248);
+            EXPECT("edge fill: outer bar pixel darkened but lit",1,out[4*(3*16+0)]<248 && out[4*(3*16+0)]>200);
+            if (whole) { EXPECT("edge fill: top of the bar extends the top rows",1,out[4*(1*16+1)]>out[4*(1*16+1)+2]);
+                         EXPECT("edge fill: bottom of the bar extends the bottom rows",1,out[4*(6*16+1)+2]>out[4*(6*16+1)]); }
+        }
+        mtl_present_blur(0);
+    }
 #ifndef CROP_LEGACY_HEADER
     {   // Minification: 3:2, 4:3 (2560x1440 -> 1920x1080), 2:1 (1280x720 window), 5:1 (width capped at 3:1), 1:1, lower-left origin,
         // anisotropic (X upscaled, Y minified), cropped minification (no bleed from outside the crop) and Metal 4 present
