@@ -30,6 +30,14 @@
 - **Fix:** copy a recorded seed list when present and report its absence otherwise. Required shader tables and a failed copy of an existing seed list still stop the build. No seed records are invented, and shader cache inputs are unchanged. This does not change shader rebuild or resume decisions.
 - **Found on:** [Pokémon Pokopia](../../dm/games/0400A3A01EE4C000/README.md), [NX2Apple issue #922](https://github.com/LNPANDY/NX2Apple/issues/922). The separate report of repeated shader compilation remains open.
 
+### A 32-bit ARM game's iOS build stops at "no rewritten module"
+
+- **Symptom:** a 32-bit ARM game's build passes extraction, rewrite, the GLSLC capture and the shader build, then the app build stops with `FAIL: no rewritten module …/patched_v0/main (run dm/tools/patch_nso.py first)`.
+- **Cause:** the iOS packager only knew patch_nso.py's outputs. `build_ipa.sh` required `<module>.patched.bin` per module and copied `*.gates.tsv`/`*.cuts.tsv`/`*.obs.tsv` unconditionally, and `gen_embed.py` embedded only the three ARM64 pieces. An ARM32 rewrite (arm32_xlate) writes `<module>.bin`, `<module>.tr.bin`, `<module>.tr.idx` and `<module>.fixups.tsv` instead. The loader's iOS ARM32 path (`map_image32`) already expected sections `__dm<tag><name>tr`, `__DM<tag><name>W,__img` and `__dm<tag><name>ix`; nothing produced them.
+- **Fix:** `build_ipa.sh` accepts either rewrite's outputs and copies the patch_nso-only tables when present. `gen_embed.py` embeds an ARM32 module (fixups `# ARCH 32`) as the three sections `map_image32` reads: translated code 16K-padded in `__TEXT`, the guest image in the RW segment, and the translation index at its exact size (arm32_index validates every Thumb pair, so padding would read as bad entries).
+- **Check:** `gen_embed.py` on a folder holding one ARM32 and one ARM64 module emits both section sets; the build then reaches the Xcode compile.
+- **Found on:** [Luigi's Mansion 2 HD](../../dm/games/010048701995E000/README.md), the first 32-bit ARM title packed for iOS.
+
 ### PFS0 files extend beyond a truncated package
 
 - **Symptom:** `nx_extract --aoc` aborts with an unhandled `ResultFsOutOfRange (2002-3005)` when a package's file table declares bytes that are not present.
