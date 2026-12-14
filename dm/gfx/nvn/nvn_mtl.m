@@ -1400,7 +1400,9 @@ static void mtl_init_once(void) {
     g_present_readbacks = dispatch_group_create();
     // A device without Metal 4 (the paravirtualized GPU of a virtual Mac, such as GitHub's macos-26 runner: no residency set, no MTL4CommandQueue) cannot run the NVN layer. The GL and
     // Vulkan layers draw on classic queues of their own and need only the device (mtl_device_classic): there the classic part starts and presents are dropped, which is all a
-    // run-time shader capture needs (the NSP script's capture_shaders boots headless; GitHub issue #112: Balatro's capture aborted here)
+    // run-time shader capture needs (the NSP script's capture_shaders boots headless; GitHub issue #112: Balatro's capture aborted here). An NVN game's GLSLC capture boot
+    // (DM_GLSLC_CAPTURE, set only by the build script's capture_glslc) takes the same classic start: submissions are dropped with synthesized completion (rx_commit), so the
+    // guest still runs and submits its programs for the coverage probe; nothing is presented and no product build sets the variable
     NSError *re = nil; const char *no4 = NULL;
     if (getenv("DM_TEST_NO_METAL4")) no4 = "DM_TEST_NO_METAL4";   // test switch: as on a virtual Mac; not set in the product
     else if (![g_dev supportsFamily:MTLGPUFamilyMetal4]) no4 = "no Metal 4 GPU family";
@@ -1421,7 +1423,7 @@ static void mtl_init_once(void) {
     }
     if (no4) {
         const char *why = re ? re.localizedDescription.UTF8String : "";
-        if (!atomic_load_explicit(&g_classic_ok, memory_order_relaxed)) { dm_session_events_end_boot_failed(); MDIE("the Metal device %s has no Metal 4 (%s%s%s), which the NVN layer needs; a virtual Mac's paravirtualized GPU has none", g_dev.name.UTF8String, no4, *why ? ": " : "", why); }
+        if (!atomic_load_explicit(&g_classic_ok, memory_order_relaxed) && !getenv("DM_GLSLC_CAPTURE")) { dm_session_events_end_boot_failed(); MDIE("the Metal device %s has no Metal 4 (%s%s%s), which the NVN layer needs; a virtual Mac's paravirtualized GPU has none", g_dev.name.UTF8String, no4, *why ? ": " : "", why); }
         g_res = g_snap_res = nil; g_q4 = nil; g_classic = 1;
         g_ev = [g_dev newSharedEvent];
         g_keep = [NSMutableArray array];
@@ -3105,6 +3107,18 @@ void mtl_sub_begin(void) {
     g_sub_pool = objc_autoreleasePoolPush();
     atomic_store(&g_sub_open, g_fence + 1); atomic_thread_fence(memory_order_seq_cst);   // before any pool lookup of this submission (pool_gone_release); only this thread moves g_fence
     g_cb = rec_cb_new();
+    if (g_classic) {   // GLSLC capture boot without Metal 4: no MTL4 allocators exist; the recorded submission is dropped at commit with synthesized completion (nvn_rec.h rx_commit)
+        g_alloc_cur = 0; [g_cb beginCommandBufferWithAllocator:nil];
+        ts_sub_begin();
+        g_commit_blocks = [NSMutableArray array];
+        if (g_vis && !vis_in_ring(g_vis)) defer_obj_release(g_vis);
+        g_npost = 0; g_vis = nil; g_vis_n = 0; g_vis_cur = -1; pend_reset();
+        g_b2b_n = 0; g_b2b_over = 0;
+        g_vis_ring_i = -1;
+        void arena_begin(void); arena_begin();
+        if (atomic_load_explicit(&g_wt_pending, memory_order_acquire)) wt_flush_pending();
+        return;
+    }
     // Do not wait for the GPU mid-frame (hot real device: with a fixed rotation of 3, when the GPU cannot keep up every frame blocks here, and the submit thread runs at low frequency after waking, instruction count −18% but CPU time +49%):
     // pick an allocator the GPU has finished with; if all are in use create a new one; only at the cap wait for the oldest one. How far ahead it runs is bounded by the wait where the game acquires the swapchain texture, same as the old interface.
     int alloc_i = -1; uint64_t done = g_done, alloc_frame = atomic_load(&g_cur_frame);

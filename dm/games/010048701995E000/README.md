@@ -13,6 +13,7 @@ On the M4 Pro, the A-1 arrival sequence from the first exterior draw to the tran
 - **Resolved.** The notification thread at `main+0x6be708` called the SDK's blocking pop, which aborted in `TryWaitSystemEvent` before the first frame. See [the notification queue](../../../docs/reference/threads.md#the-oe-notification-event-and-its-queue).
 - **Resolved.** The mixer reached unsupported `VFMA.F32`, `VCVT.S32.F32 #15` and `VLD2.16` instructions at `main+0x775724`, `+0x78d6a0` and `+0x777b64`. Reloading the save also reached `VLD4.16` at `+0x777efc`. See [vector audio operations](../../../docs/reference/rewriter.md#vector-audio-operations).
 - **Resolved.** The archive at `materials/material_new.dict` indexes 491 programs in the matching `.data` file. The [HSOG reader](../../../docs/reference/shaders.md#next-level-games-hsog-programs) extracts 985 stages across 491 vertex/pixel pairs, three of them with a geometry shader. The GLSLC boot probe captured no runtime compilations. All 112 observed shader code and control pairs matched the archive.
+- **Resolved.** Building on a virtual Mac (GitHub's macOS runners) stopped at the GLSLC capture: the paravirtual GPU has no Metal 4, and the NVN layer aborted at its first memory pool before the probe could observe a shader. The capture boot now takes the classic start with dropped submissions and synthesized completion. See [an NVN GLSLC capture boot on a virtual Mac](../../../docs/reference/rendering.md#an-nvn-glslc-capture-boot-on-a-virtual-mac).
 
 ## Mac verification
 

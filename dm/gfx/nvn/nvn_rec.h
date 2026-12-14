@@ -171,7 +171,8 @@ static void rx_mark_locked(void) {   // after a commit on g_q4, under g_res_comm
     }
     uint64_t s = atomic_load_explicit(&g_rx_seq, memory_order_relaxed) + 1;
     atomic_store_explicit(&g_rx_seq, s, memory_order_release);
-    [g_q4 signalEvent:ev value:s];
+    if (g_classic) ev.signaledValue = s;   // no Metal 4 queue (GLSLC capture boot): the CPU publishes the progress the queue would have
+    else [g_q4 signalEvent:ev value:s];
 }
 static uint64_t rx_inflight(void) {   // commits on g_q4 not yet completed by the GPU (plus any test hold)
     static int fbm = -1; if (fbm < 0) fbm = sw_mode("DM_NVN_SUB_IDLE_FB", 0);
@@ -211,6 +212,20 @@ static void rx_commit(int cur, DmCommitFB *own, uint64_t ubc) {
     if (g_rx_ubc > ubc) ubc = g_rx_ubc;
     g_rx_ubc = 0; g_rx_npend = 0; g_rx_want_stamp = 0; atomic_store(&g_rx_held, 0);
     ubc_wait(ubc);   // the uniform shadows these command buffers read
+    if (g_classic) {   // GLSLC capture boot without Metal 4: drop the submission and synthesize its completion, so fences, post ops and event waits proceed as if the GPU had run it instantly
+        double now = CACurrentMediaTime();
+        for (id fb in fbs) { if (fb == NSNull.null) continue; gpu_tag_commit(fb, commit_now()); DmPartFB *part = [DmPartFB new]; part->t0 = now; part->t1 = now; part->err = nil;
+            for (void (^b)(id<MTL4CommitFeedback>) in ((DmCommitFB *)fb)->blocks) b((id<MTL4CommitFeedback>)part); }
+        pthread_mutex_lock(&g_res_commit_mu); rx_mark_locked(); pthread_mutex_unlock(&g_res_commit_mu);
+        atomic_fetch_sub_explicit(&g_rx_queued, (uint64_t)nb, memory_order_release);
+        if (cur) g_rx_cb = nil;
+        g_rx_cbs++; g_rx_merged += (uint64_t)n;
+        for (int i = 0; i < g_rx_npost; i++) {
+            if (g_rx_post_ev[i]) { id<MTLSharedEvent> ev = g_rx_post_ev[i]; if (ev.signaledValue < g_rx_post[i].v) ev.signaledValue = g_rx_post[i].v; g_rx_post_ev[i] = nil; }
+            else { _Atomic uint64_t *np = g_rx_post[i].p; pthread_mutex_lock(&g_note_mu); if (g_rx_post[i].v > atomic_load(np)) atomic_store(np, g_rx_post[i].v); pthread_cond_broadcast(&g_note_cv); pthread_mutex_unlock(&g_note_mu); } }
+        g_rx_npost = 0;
+        return;
+    }
     MTL4CommitOptions *o = [MTL4CommitOptions new];
     atomic_fetch_add(&g_rx_fly, 1);
     [o addFeedbackHandler:^(id<MTL4CommitFeedback> f) {
@@ -243,7 +258,7 @@ static void rec_exec(const rec_t *r) {
     const uint64_t *a = r->a; __unsafe_unretained id e = g_rx_enc;
     int after = g_rx_after; if (r->op != RO_SIGNAL && r->op != RO_NOTE) g_rx_after = 0;
     switch (r->op) {
-    case RO_CB_NEW: g_rx_cb = [g_dev newCommandBuffer]; break;
+    case RO_CB_NEW: g_rx_cb = g_classic ? nil : [g_dev newCommandBuffer]; break;   // classic capture boot: no MTL4 command buffers; every replayed encode messages nil
     case RO_CB_BEGIN: [(id<MTL4CommandBuffer>)g_rx_cb beginCommandBufferWithAllocator:rec_id(a[0])]; break;
     case RO_CB_END: cb_end(g_rx_cb, nil); break;   // names the residency sets (nvn_mtl.m res_name)
     case RO_CB_BLOCK: ((void (^)(id<MTL4CommandBuffer>))rec_id(a[0]))(g_rx_cb); break;
@@ -268,7 +283,7 @@ static void rec_exec(const rec_t *r) {
         break; }
     case RO_SIGNAL:
         if (after && g_rx_npend && g_rx_npost < (int)(sizeof g_rx_post / sizeof *g_rx_post)) { g_rx_post_ev[g_rx_npost] = rec_id(a[0]); g_rx_post[g_rx_npost].v = a[1]; g_rx_post[g_rx_npost++].p = NULL; g_rx_after = 1; break; }   // its command buffer is not committed yet
-        rx_flush(); [g_q4 signalEvent:rec_id(a[0]) value:a[1]]; break;
+        rx_flush(); if (g_classic) { id<MTLSharedEvent> ev = rec_id(a[0]); if (ev.signaledValue < a[1]) ev.signaledValue = a[1]; } else [g_q4 signalEvent:rec_id(a[0]) value:a[1]]; break;
     case RO_Q_BLOCK: rx_flush(); ((void (^)(void))rec_id(a[0]))(); break;
     case RO_RE_BEGIN: g_rx_enc = [(id<MTL4CommandBuffer>)g_rx_cb renderCommandEncoderWithDescriptor:rec_id(a[0])]; break;
     case RO_CE_BEGIN: g_rx_enc = [(id<MTL4CommandBuffer>)g_rx_cb computeCommandEncoder]; break;
@@ -585,4 +600,4 @@ static void rec_commit_upload(id cb, MTL4CommitOptions *o) {
 // A queue operation (a sparse texture's mapping update, nvn_mtl.m sparse_*): on the encoding thread in its place among the recorded commits, so it reaches the queue before the upload batch
 // committed after it and after the command buffers committed before it
 static void rec_queue_block(void (^block)(void)) { if (rec_on() && g_rb_started) rec_put(RO_Q_BLOCK, 1)->a[0] = rec_obj([block copy]); else block(); }
-static void rec_signal(id ev, uint64_t v) { if (rec_on() && g_rb_started) { rec_t *r = rec_put(RO_SIGNAL, 1); r->a[0] = rec_obj(ev); r->a[1] = v; } else [g_q4 signalEvent:ev value:v]; }
+static void rec_signal(id ev, uint64_t v) { if (rec_on() && g_rb_started) { rec_t *r = rec_put(RO_SIGNAL, 1); r->a[0] = rec_obj(ev); r->a[1] = v; } else if (g_classic) { id<MTLSharedEvent> e = ev; if (e.signaledValue < v) e.signaledValue = v; } else [g_q4 signalEvent:ev value:v]; }
