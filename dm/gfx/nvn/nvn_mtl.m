@@ -6631,9 +6631,8 @@ static void up_flush(void) {
     NSMutableSet *targets = [NSMutableSet setWithArray:g_up_texs]; for (int i = 0; i < g_nup_blits; i++) if (g_up_blits[i].dst) [targets addObject:g_up_blits[i].dst];
     NSArray *dsts = targets.allObjects;
     static int lost_at = -2; static uint64_t batch_n; if (lost_at == -2) { const char *e = getenv("DM_TEST_UP_LOST"); lost_at = e ? atoi(e) : -1; } int fake_lost = dsts.count && lost_at > 0 && (int)++batch_n == lost_at;
-    MTL4CommitOptions *o = [MTL4CommitOptions new];
     atomic_fetch_add(&g_up_pending, 1);
-    [o addFeedbackHandler:^(id<MTL4CommitFeedback> f) {
+    void (^up_done)(id<MTL4CommitFeedback>) = ^(id<MTL4CommitFeedback> f) {
         if (f.error) { MLOG("[RED] upload command buffer execution error: %s", f.error.description.UTF8String); res_top_once(f.error); gpu_lost_check(f.error, "upload"); }
         if (f.error || fake_lost) {
             atomic_fetch_add(&g_up_lost_gen, 1);
@@ -6657,10 +6656,17 @@ static void up_flush(void) {
         } else {
             up_complete(slot);
         }
-    }];
+    };
     res_commit();
     cb_end(cb, nil);
-    rec_commit_upload(cb, o);
+    if (g_classic) {   // GLSLC capture boot without Metal 4: the batch is dropped and its completion synthesized, so slot waits proceed
+        DmPartFB *part = [DmPartFB new]; double now = CACurrentMediaTime(); part->t0 = now; part->t1 = now; part->err = nil;
+        up_done((id<MTL4CommitFeedback>)part);
+    } else {
+        MTL4CommitOptions *o = [MTL4CommitOptions new];
+        [o addFeedbackHandler:up_done];
+        rec_commit_upload(cb, o);
+    }
     // Outside a submission nothing else hands the encode thread its current block until the next submission, so a batch flushed on the spot stayed a record and every wait for it
     // (nvnQueueFinish on any thread, up_begin on another) waited for that submission: hand it over now (from PR #141, which found the nvnQueueFinish half)
     if (!g_cb) rec_publish();
@@ -6690,7 +6696,7 @@ static void up_begin(void) {
     atomic_store(&g_up_alloc_busy[slot], 1); g_up_cur_slot = slot;
     g_up_batch_bytes = g_up_src_bytes = 0; g_up_over_used = 0;
     [g_up_alloc4[slot] reset];
-    g_up_cb = [g_dev newCommandBuffer];
+    g_up_cb = g_classic ? (id)[DmRecCB new] : [g_dev newCommandBuffer];   // classic capture boot: encodes record into the void; up_flush synthesizes the completion
     [g_up_cb beginCommandBufferWithAllocator:g_up_alloc4[slot]];
     g_up_ce = [g_up_cb computeCommandEncoder];
     [g_up_ce barrierAfterQueueStages:MTLStageAll beforeStages:MTLStageAll visibilityOptions:resource_vis()];
